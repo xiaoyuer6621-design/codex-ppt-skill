@@ -8,7 +8,7 @@ const headers={
  [MAIN]:['采集日期',...cols.slice(0,2),'比赛文件及附件',...cols.slice(2),'累计咨询人数','最近咨询日期','资料编号','附件指纹','补充通知'],
  [DUE]:['距离截止天数','提醒范围','截止事项','截止日期','比赛名称','比赛年份','省份','城市','需要制作的内容','资料编号','生成标记'],
  [HOT]:['排名','比赛名称','比赛年份','累计咨询人数','最近咨询日期','省份','城市','需要制作的内容','资料编号','生成标记'],
- [Q]:['采集日期','比赛名称','比赛年份','原因','待核实内容','处理状态','核实编号','本机索引']
+ [Q]:['采集日期','比赛名称','比赛年份','原因','待核实内容','处理状态','核实编号','本机索引','比赛文件及附件']
 }
 const bj=(t=Date.now())=>new Date(t+28800000).toISOString().slice(0,16)
 const today=()=>bj().slice(0,10)
@@ -73,7 +73,7 @@ function nextDates(start,day,time,now){
 }
 class Engine{
  constructor(config,db,remote,log){
-   this.c=config;this.db=db;this.f=remote;this.log=log;this.scope=hash(config.feishuUrl.split('?')[0]+'|'+config.mainSheet).slice(0,14)
+   this.c=config;this.db=db;this.f=remote;this.log=log;this.scope=hash((config.cloud===false?'disk|'+config.archiveDir:config.feishuUrl.split('?')[0])+'|'+config.mainSheet).slice(0,14)
  }
  get(k,d){return this.db.get(this.scope+k,d)}
  put(k,v){this.db.set(this.scope+k,v)}
@@ -102,11 +102,11 @@ class Engine{
    if(issue)this.log('写入返回异常，已从飞书确认该条存在')
    if(tab===MAIN)this.rows=back
  }
- async review(date,ref,reason,r={}){
-   let uid=hash([date,ref,r.比赛名称,reason].join('|')).slice(0,20)
+ async review(date,ref,reason,r={},link=''){
+   let uid=hash((link?[link,r.比赛名称,reason]:[date,ref,r.比赛名称,reason]).join('|')).slice(0,20)
    let rows=await this.f.read(Q)
    if(rows.some(o=>o.核实编号===uid))return false
-   await this.verify(Q,{采集日期:date,比赛名称:str(r.比赛名称)||'待确认',比赛年份:year(r)||'未注明',原因:str(reason),待核实内容:str([r.需要制作的内容,r.必做及选做关系,r.作品提交截止时间,r.备注].filter(Boolean).join(' / ')),处理状态:'待核实',核实编号:uid,本机索引:ref.slice(0,12)},null,'核实编号')
+   await this.verify(Q,{采集日期:date,比赛名称:str(r.比赛名称)||'待确认',比赛年份:year(r)||'未注明',原因:str(reason),待核实内容:str([r.需要制作的内容,r.必做及选做关系,r.作品提交截止时间,r.备注].filter(Boolean).join(' / ')),处理状态:'待核实',核实编号:uid,本机索引:ref.slice(0,12),比赛文件及附件:link},null,'核实编号')
    return true
  }
  async sync(record,files,date,customer,ref){
@@ -116,7 +116,7 @@ class Engine{
    const digests=docs.map(f=>f.h)
    this.rows=await this.f.read(MAIN)
    const {existing:p,why}=match(r,this.rows,digests)
-   if(why){await this.review(date,ref,why,r);return 'review'}
+   if(why&&(!docs.length||!this.c.filesOnly)){await this.review(date,ref,why,r);return 'review'}
    r.比赛年份=year(r)
    const id=p?.资料编号||'CD'+hash([r.比赛年份,title(r.比赛名称),...['省份','城市','区县','主办单位'].map(k=>norm((p||r)[k]))].join('|')).slice(0,20)
    const oldPrint=(p?.附件指纹||'').split(/\s+/).filter(Boolean)
@@ -125,8 +125,9 @@ class Engine{
    for(const f of docs){
      const ext=path.extname(f.name).toLowerCase()
      if(!/^\.(docx?|pdf|txt|xlsx?|pptx?|png|jpe?g|webp|zip|bmp|gif|rtf)$/.test(ext))continue
-     const file=id+'-'+f.h.slice(0,16)+ext
-     if(this.c.keepFiles){
+     const short=r.比赛名称.replace(/[\x00-\x1f\\\/:*?"<>|]/g,'').slice(0,36).trim()
+     const file=(short?short+'-':'')+id+'-'+f.h.slice(0,12)+ext
+     if(this.c.keepFiles&&(fresh.includes(f)||!p)){
        const dir=path.join(this.c.archiveDir,date);fs.mkdirSync(dir,{recursive:true})
        if(!fs.existsSync(path.join(dir,file)))fs.writeFileSync(path.join(dir,file),f.buffer,{flag:'wx'})
      }
@@ -137,6 +138,7 @@ class Engine{
        urls.push(url)
      }
    }
+   if(why){await this.review(date,ref,why,r,urls.join('\n')||'本机归档 '+id);return 'review'}
    const state=this.get('visits|'+id,{base:Number(p?.累计咨询人数)||0,people:{},requests:[]})
    state.people[customer]=[state.people[customer]||'',date].sort().at(-1)
    const num=Math.max(Number(p?.累计咨询人数)||0,state.base+Object.keys(state.people).length)

@@ -1,4 +1,5 @@
 'use strict'
+const detect=require('./layout.js'),applyDate=require('./date-filter.js')
 const {chromium}=require('playwright-core')
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
 const fail=m=>{throw Error(m)}
@@ -18,34 +19,46 @@ module.exports=class Collector{
  }
  root(){return this.s.frame?this.p.frameLocator(this.s.frame):this.p}
  loc(k){return this.root().locator(this.s[k]||({yesterday:'text="昨天"',customers:'text="客户"'})[k])}
+ async connect(soft=false){
+  if(!this.ctx)fail('请先打开芝麻，登录后进入会话记录')
+  const pages=this.ctx.pages().filter(x=>!x.isClosed()&&/^https?:/.test(x.url())).reverse()
+  let best=null
+  for(const p of pages){
+   let found={}
+   try{found=await detect(p)}catch{}
+   const n=['staff','customers','rows','chat','yesterday'].filter(k=>found[k]).length
+   if(!best||n>best.n)best={p,found,n}
+   if(n===5)break
+  }
+  if(!best)fail('请重新打开芝麻并进入会话记录')
+  const {p,found}=best
+  this.p=p
+  const u=new URL(p.url())
+  if(u.protocol!=='https:'&&u.hostname!=='127.0.0.1')fail('请从芝麻的正式会话页面登录')
+  if(u.username||u.password)fail('登录网址中不应包含凭据')
+  for(const k of [...u.searchParams.keys()])if(/code|token|ticket|password|secret|state|auth|session/i.test(k))u.searchParams.delete(k)
+  if(/code=|token=|ticket=|session=/i.test(u.hash))u.hash=''
+  const prev=this.c.url&&new URL(this.c.url).origin===u.origin?this.s:{}
+  const selectors={...prev,...found}
+  if(prev.frame!==found.frame&&found.frame)for(let k of ['staff','customers','rows','chat','yesterday'])if(!found[k])delete selectors[k]
+  for(let k of Object.keys(prev))if(prev['pin_'+k])selectors[k]=prev[k]
+  this.s=selectors
+  const missing=[]
+  const labels={staff:'左边员工',customers:'中间客户标签',rows:'中间客户',chat:'右边聊天记录'}
+  for(const k of Object.keys(labels)){
+    if(!selectors[k]){missing.push(labels[k]);continue}
+    try{
+     const list=this.loc(k)
+     if(!await list.first().isVisible()||['chat','customers'].includes(k)&&await list.count()!==1)missing.push(labels[k])
+    }catch{missing.push(labels[k])}
+  }
+  if(!soft&&missing.length)fail('请在芝麻点开一名有聊天的客户，再试一次。未识别到'+missing.join('、'))
+  return {selectors,url:u.href,missing}
+ }
  async pick(key){
-  if(!this.p||this.p.isClosed())fail('请先打开客服页')
+  if(!this.p||this.p.isClosed())fail('请先打开芝麻')
   await this.p.bringToFront()
-  return this.root().locator('body').evaluate((_,k)=>new Promise((ok,no)=>{
-   const multi=['rows','staff'].includes(k)
-   function end(){clearTimeout(t);removeEventListener('click',get,true)}
-   const t=setTimeout(()=>{end();no(Error('选取超时'))},90000)
-   function get(e){
-    if(!e.altKey)return
-    e.stopImmediatePropagation();e.preventDefault();end()
-    let x=e.target
-    if(k==='chat')while(x.parentElement&&x.scrollHeight<=x.clientHeight+1&&!/auto|scroll/.test(getComputedStyle(x).overflowY))x=x.parentElement
-    const cls=a=>a.localName+[...a.classList].filter(z=>!/(active|current|select|hover|focus|is-)/i.test(z)).map(z=>'.'+CSS.escape(z)).join('')
-    if(multi)for(let a=x;a.parentElement&&a!==document.body;a=a.parentElement){
-     if([...a.parentElement.children].filter(z=>z.matches(cls(a))).length>1&&a.offsetHeight>32){x=a;break}
-    }
-    let q=cls(x),label=x.innerText?.trim()
-    if(!multi&&['yesterday','query','more','back'].includes(k)&&label&&label.length<16&&q.includes('.')&&[...document.querySelectorAll(q)].filter(el=>el.innerText?.trim()===label).length===1)return ok(q+':text-is('+JSON.stringify(label)+')')
-    while(x.parentElement&&x!==document.body){
-     if(!multi&&document.querySelectorAll(q).length===1)break
-     if(multi&&new Set([...document.querySelectorAll(q)].map(a=>a.parentNode)).size===1&&q.includes('>'))break
-     if((!multi||q.includes('>'))&&[...x.parentNode.children].filter(a=>a.matches(cls(x))).length>1)q=q.replace(cls(x),cls(x)+':nth-child('+([...x.parentNode.children].indexOf(x)+1)+')')
-     x=x.parentElement;q=cls(x)+'>'+q
-    }
-    ok(q)
-   }
-   addEventListener('click',get,true)
-  }),key)
+  return detect.pick(this.p,key,this.s.frame)
  }
  async hit(l){
   await this.gate()
@@ -86,27 +99,40 @@ module.exports=class Collector{
   fail('列表过长，未确认翻页完成')
  }
  async *scan(date,limit=0){
-  const s=this.s,c=this.c
-  if(!s.rows||!s.chat)fail('请先设置客户行及聊天区')
+  const c=this.c
   this.delay=Math.max(450,+c.delay||950)
-  await this.open(true)
-  await pause(this.delay)
-  if(new URL(this.p.url()).origin!==new URL(c.url).origin)fail('客服页发生跳转，请检查登录')
-  if(s.dateOpen&&date!==new Date(Date.now()-16*3600000).toISOString().slice(0,10))await this.hit(this.loc('dateOpen'))
-  if(date===new Date(Date.now()-16*3600000).toISOString().slice(0,10))await this.hit(this.loc('yesterday'))
-  else{
-   if(!s.start||!s.end)fail('补采请先设置开始和结束日期输入框')
-   for(const k of ['start','end']){
-    let l=this.loc(k);await l.fill(date);await l.press('Tab')
-    if((await l.inputValue()).replace(/\//g,'-').slice(0,10)!==date)fail('日期控件不兼容')
+  if(!this.live||!this.p||this.p.isClosed()){
+   await this.open(true)
+   await pause(this.delay)
+   if(new URL(this.p.url()).origin!==new URL(c.url).origin)fail('芝麻登录可能过期，请点“打开芝麻”重新登录')
+   if(this.c.simple){
+    let found
+    for(let i=0;i<5;i++){
+     found=await this.connect(true)
+     if(found.selectors.staff&&found.selectors.customers&&await this.loc('staff').first().isVisible().catch(()=>false))break
+     await pause(950)
+    }
    }
   }
-  if(s.query)await this.hit(this.loc('query'))
+  const s=this.s
+  if(!s.staff||!s.customers)fail('没有找到员工或客户列表，请先进入按员工的会话记录')
+  await applyDate(this.root(),date,s,this.delay,this.gate)
+  this.log('已选择 '+date+'，正在按员工查看客户')
   let count=0,staffCount=0,previousChat=null,previousUser=null
-  const chat=this.loc('chat'),rows=this.loc('rows'),snap=l=>l.allInnerTexts().then(a=>a.join('|'))
+  const snap=l=>l.allInnerTexts().then(a=>a.join('|'))
   for await(const [staff] of s.staff?this.list('staff'):[[null]]){
    if(staff){this.log('正在检查第 '+(++staffCount)+' 位员工');await this.hit(staff)}
-   if(s.customers)await this.hit(this.loc('customers'))
+   const tab=this.loc('customers')
+   if(!/^客户(?:[(（]\d+[)）])?$/.test((await tab.innerText()).replace(/\s/g,'')))fail('未定位到“客户”栏，已停止，请打开按员工视图')
+   await this.hit(tab)
+   const shown=(await tab.innerText()).replace(/\s/g,'')
+   if(/^客户[(（]0[)）]$/.test(shown)){this.log('本员工在所选日期没有客户，跳过');continue}
+   if(!s.rows||!s.chat){
+    const detected=await detect(this.p)
+    Object.assign(s,detected)
+   }
+   if(!s.rows||!s.chat)fail('未能定位客户或聊天区，请在芝麻打开一个客户后再试')
+   const chat=this.loc('chat'),rows=this.loc('rows')
    if(!await rows.first().isVisible())await pause(this.delay)
    const customers=s.customers?await this.loc('customers').innerText():''
    const total=customers.match(/客户\s*[(（]\s*(\d+)\s*[)）]/)
@@ -153,9 +179,10 @@ module.exports=class Collector{
     for(let el of e.querySelectorAll('a[href],img[src],img[data-src]')){
       if(el.closest('[class*="avatar" i],[class*="emoji" i],[class*="face-icon" i],[aria-hidden=true]'))continue
       const img=el.tagName==='IMG'
+      if(img&&el.getBoundingClientRect().width<58&&el.getBoundingClientRect().height<58)continue
       if(img&&el.closest('a[href]')&&/\.(png|webp|jpe?g|gif|bmp)(?:\?|$)/i.test(el.closest('a[href]').href))continue
       if(img&&el.naturalWidth&&Math.max(el.naturalWidth,el.naturalHeight)<90)continue
-      let href=img?(el.getAttribute('data-src')||el.currentSrc||el.src):el.href
+      let href=img?(el.currentSrc||el.src||el.getAttribute('data-src')):el.href
       if(!href||href.length>7000||/收款码|付款|转账|二维码|支付凭证|身份证|银行卡|发票|个人简历|报价单|avatar|qrcode/i.test([el.alt,el.title,el.download,el.innerText,href].join(' ')))continue
       let u;try{u=new URL(href,location.href)}catch{continue}
       let name=img?'':el.download||el.innerText.trim()
@@ -170,6 +197,7 @@ module.exports=class Collector{
    await this.gate()
    await snap('up')
    await pause(Math.max(350,this.delay/2))
+   if(!this.s.more){const more=chat.getByText(/^(?:点击)?(?:查看更多消息|加载更多消息|查看历史消息|加载更早消息)$/).first();if(await more.isVisible())await this.hit(more)}
    if(this.s.more){
     let more=this.loc('more').first()
     if(await more.isVisible()&&/^(点击)?(查看|加载|显示)?(更多|历史|更早)/.test((await more.innerText()).trim()))await this.hit(more)
@@ -210,8 +238,26 @@ module.exports=class Collector{
    await this.gate()
    if(++attempts>24||budget<=0){warnings.push('超过单次附件限额');break}
    let url=new URL(href)
+   const visibleImage=async()=>{
+    if(!img)return false
+    try{
+      const nodes=chat.locator('img')
+      const index=await nodes.evaluateAll((nodes,href)=>nodes.findIndex(n=>(n.currentSrc||n.src||n.getAttribute('data-src'))===href&&n.complete&&n.naturalWidth>=80&&n.naturalHeight>=80),href)
+      if(index<0)return false
+      const node=nodes.nth(index)
+      const size=await node.boundingBox()
+      if(!size||size.width<60||size.height<60||size.width*size.height>8000000)return false
+      const buffer=await node.screenshot({type:'png',timeout:3500,animations:'disabled'})
+      if(buffer.length>budget)return false
+      if(files.some(x=>x.buffer.equals(buffer)))return true
+      files.push({name:'页面图片'+(files.length+1)+'.png',buffer})
+      budget-=buffer.length
+      warnings.push('个别图片仅取得页面显示版本，模糊处请核对')
+      return true
+    }catch{return false}
+   }
    if(url.username||url.password||!(['https:','http:'].includes(url.protocol)&&(url.origin===docOrigin||url.origin===new URL(this.c.url).origin||url.protocol==='https:'&&hostList.includes(url.host)))){
-    warnings.push('附件来自未授权域名或使用特殊链接，需核实')
+    if(!await visibleImage())warnings.push('附件来自未授权域名或使用特殊链接，需核实')
     continue
    }
    try{
@@ -245,7 +291,7 @@ module.exports=class Collector{
     if(files.some(f=>f.buffer.equals(buffer)))continue
     budget-=buffer.length
     files.push({name:'附件'+(files.length+1)+'.'+ext,buffer})
-   }catch{warnings.push('附件下载失败、跨域受限、格式不支持或超过16MB')}
+   }catch{if(!await visibleImage())warnings.push('附件下载失败、跨域受限、格式不支持或超过16MB')}
   }
   if(!text&&!files.length)warnings.push('聊天内容为空，请检查授权和聊天选择器')
   return {text,files,warnings:[...new Set(warnings)]}
