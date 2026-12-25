@@ -40,7 +40,10 @@ async function run(){
   for await(const rec of inst.scan('2001-02-03',1))retry.push(rec.id)
   assert.deepEqual(retry,['test1'])
   config.url+='#gap'
-  await assert.rejects(async()=>{for await(const rec of inst.scan('2001-02-03'))void rec},/客户标签显示/)
+  const gap=[]
+  for await(const rec of inst.scan('2001-02-03'))gap.push(rec)
+  assert.deepEqual(gap.filter(x=>!x.staffGap).map(x=>x.id),['test1','test2'])
+  assert.equal(gap.filter(x=>x.staffGap&&x.reason.includes('客户标签显示')).length,2)
   console.log('PASS count mismatch guard')
   console.log('PASS browser - synthetic records, staff traversal, attachment reads, date range, one-record limit')
  }finally{

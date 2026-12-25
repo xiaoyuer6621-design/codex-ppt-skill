@@ -159,6 +159,14 @@ async function extract(name,buf,pictures,strict=false) {
       }
       return;
     }
+    if(ext==='.doc'){
+      if(!raw.subarray(0,8).equals(Buffer.from('d0cf11e0a1b11ae1','hex'))||
+       /VBA|Macros|ObjectPool|Ole10Native|EncryptedPackage/i.test(raw.toString('utf16le')))return say('旧 Word 文件无法安全解析，需另存为 DOCX')
+      const Word=require('word-extractor')
+      const doc=await new Word().extract(raw)
+      write(doc.getBody())
+      return
+    }
     if(!['.docx','.pptx','.xlsx'].includes(ext)) return say('暂不支持该格式，旧版Office请另存为新版');
     const includes=n=>/^(?:word\/(?:document|header\d+|footer\d+|footnotes)|ppt\/(?:slides\/slide\d+|notesSlides\/notesSlide\d+)|xl\/(?:sharedStrings|worksheets\/sheet\d+))\.xml$/i.test(n)
       || /^(?:word|ppt|xl)\/media\/[^/]+\.(?:png|jpe?g|webp)$/i.test(n);

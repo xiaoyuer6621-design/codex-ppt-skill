@@ -1,4 +1,5 @@
 'use strict'
+const {readCards}=require('./materials.js')
 const detect=require('./layout.js'),applyDate=require('./date-filter.js')
 const {chromium}=require('playwright-core')
 const {switchAndRead,rowIdentity}=require('./conversation.js')
@@ -12,7 +13,7 @@ module.exports=class Collector{
   if((u.protocol!=='https:'&&!(u.protocol==='http:'&&u.hostname==='127.0.0.1'))||u.username||u.password)fail('请填写 HTTPS 会话记录网址')
   if(!this.p||this.p.isClosed()){
    await this.close()
-   this.ctx=await chromium.launchPersistentContext(c.profileDir,{channel:c.browser||'msedge',headless:bg,acceptDownloads:false,timezoneId:'Asia/Shanghai',viewport:{width:1700,height:960}})
+   this.ctx=await chromium.launchPersistentContext(c.profileDir,{channel:c.browser||'msedge',headless:bg,acceptDownloads:true,timezoneId:'Asia/Shanghai',viewport:{width:1700,height:960}})
    this.ctx.setDefaultTimeout(9000)
    this.p=this.ctx.pages()[0]||await this.ctx.newPage()
   }
@@ -44,6 +45,11 @@ module.exports=class Collector{
   if(prev.frame!==found.frame&&found.frame)for(let k of ['staff','customers','rows','chat','yesterday'])if(!found[k])delete selectors[k]
   for(let k of Object.keys(prev))if(prev['pin_'+k])selectors[k]=prev[k]
   this.s=selectors
+  if(selectors.rows&&this.c.simple&&!selectors.pin_chat){
+   const first=this.loc('rows').first()
+   const q=await first.evaluate(require('./panel.js').rightSide,selectors.chat||'',{timeout:1800}).catch(()=>null)
+   if(q)selectors.chat=q
+  }
   const missing=[]
   const labels={staff:'左边员工',customers:'中间客户标签',rows:'中间客户',chat:'右边聊天记录'}
   for(const k of Object.keys(labels)){
@@ -67,8 +73,8 @@ module.exports=class Collector{
   await l.click()
   await pause(this.delay)
  }
- async *list(k){
-  const a=this.loc(k),seen=new Set(),s=this.s
+ async *list(k,seen=new Set(),page=1){
+  const a=this.loc(k),s=this.s
   await a.first().waitFor()
   const scroll=reset=>a.first().evaluate((e,r)=>{
    let p=e.parentElement
@@ -84,10 +90,19 @@ module.exports=class Collector{
    for(let i=0;i<count;i++){
     const row=a.nth(i)
     if(!await row.isVisible())continue
-    const pair=await row.evaluate(rowIdentity,k==='rows'?s:{})
-    if(!pair[0])fail('未识别客户或员工标识，请重新选取')
-    const identity=pair[1]?pair[0]:pair[0]+'#'+(await row.innerText()).replace(/\s?\d{1,2}:\d\d/g,'')
-    if(!seen.has(identity)){seen.add(identity);yield [row,...pair];stale=0}
+    const pair=await row.evaluate(rowIdentity,k==='rows'?s:{}).catch(()=>null)
+    if(!pair||pair[3]||!pair[0])continue
+    if(k==='rows'&&this.c.simple){
+     const tabBox=await this.loc('customers').boundingBox()
+     const box=await row.boundingBox()
+     if(!box||tabBox&&(box.x+box.width<tabBox.x+20||box.x>tabBox.x+tabBox.width+65))continue
+    }
+    const [value,strong,slot]=pair
+    const key=strong?'id|'+value:'row|'+page+'|'+slot+'|'+value
+    if(seen.has(key))continue
+    seen.add(key)
+    yield [row,value,strong,slot,key]
+    stale=0
    }
    if(await scroll(false))stale=0
    else if(++stale>=2)return
@@ -118,7 +133,9 @@ module.exports=class Collector{
   let count=0,staffCount=0
   const ctx={first:true,last:null,unresolved:false,preview}
   const snap=l=>l.allInnerTexts().then(a=>a.join('|'))
-  for await(const [staff] of s.staff?this.list('staff'):[[null]]){
+  for await(const [staff,staffId,staffStrong,staffSlot] of s.staff?this.list('staff'):[[null]]){
+   const staffKey=staffStrong?'id:'+staffId:'name:'+staffId+'|'+staffSlot
+   try{
    if(staff){this.log('正在检查第 '+(++staffCount)+' 位员工');await this.hit(staff)}
    const tab=this.loc('customers')
    if(!/^客户(?:[(（]\d+[)）])?$/.test((await tab.innerText()).replace(/\s/g,'')))fail('未定位到“客户”栏，已停止，请打开按员工视图')
@@ -129,7 +146,7 @@ module.exports=class Collector{
     const detected=await detect(this.p)
     Object.assign(s,detected)
    }
-   if(!s.rows||!s.chat)fail('未能定位客户或聊天区，请在芝麻打开一个客户后再试')
+   if(!s.rows||!s.chat&&!c.simple)fail('未能定位客户或聊天区，请在芝麻打开一个客户后再试')
    const rows=this.loc('rows')
    if(!await rows.first().isVisible())await pause(this.delay)
    const customers=s.customers?await this.loc('customers').innerText():''
@@ -138,28 +155,34 @@ module.exports=class Collector{
      this.log('该员工在目标日期下无客户');continue
    }
    if(total)this.log('当前员工的客户标签显示 '+total[1]+' 人')
-   let staffRead=0
+   const expected=total?Number(total[1]):0,seenRows=new Set()
+   let staffRead=0,staffOk=0
+   ctx.first=true
    let prev='',page=0
    for(;;){
     if(++page>400)fail('超出分页上限')
     let i=0
-    for await(const [row,id,strong] of this.list('rows')){
+    for await(const [row,id,strong,slot] of this.list('rows',seenRows,page)){
      await this.gate()
      i++;staffRead++
-     ctx.index=staffRead
+     ctx.index=staffRead;ctx.slot=slot
      const {rec,error}=await switchAndRead(this,row,id,ctx)
      ctx.first=false
      ctx.unresolved=!!error
      if(error){
-      yield {unconfirmed:true,reason:'员工 '+staffCount+' 的第 '+staffRead+' 位客户'+error+'，已跳过，未上传'}
+      yield {unconfirmed:true,staff:staffCount,position:staffRead,reason:'员工 '+staffCount+' 的第 '+staffRead+' 位客户'+error+'，已跳过，未上传'}
      }else{
       if(!strong)rec.warnings.push('未找到客户ID，按昵称统计，可能重名')
       if(preview)this.log('员工 '+staffCount+' 的第 '+staffRead+' 位客户已核对')
-      yield {id,...rec}
+      staffOk++
+      const identity=strong?id:staffKey+'|'+page+'|'+slot+'|'+id
+      yield {id:identity,staff:staffCount,position:staffRead,...rec}
      }
      if(++count===limit)return
      if(s.back)await this.hit(this.loc('back'))
+     if(expected>0&&staffRead>=expected)break
     }
+    if(expected>0&&staffRead>=expected)break
     if(!i)fail('列表未识别到可用客户')
     if(!s.next)break
     let next=this.loc('next')
@@ -167,23 +190,34 @@ module.exports=class Collector{
     prev=await snap(rows);await this.hit(next)
     if(prev===await snap(rows))fail('分页未生效')
    }
-   if(total&&staffRead!==Number(total[1]))fail('客户标签显示 '+total[1]+' 人，实际读到 '+staffRead+' 行，请检查客户行、列表加载或下一页设置')
+   this.log('员工 '+staffCount+'：已遍历 '+staffRead+(total?'/'+expected:'')+' 位，确认 '+staffOk+' 位，继续检查下一位员工')
+   if(expected&&staffRead!==expected){
+    yield {staffGap:true,staff:staffCount,reason:'员工 '+staffCount+' 的客户标签显示 '+expected+' 人，定位到 '+staffRead+' 人。已保留缺口并继续下一位员工'}
+   }
+   }catch(e){
+    await this.gate()
+    if(!this.p||this.p.isClosed()||/登录|权限|点击目标异常|手动停止|日期筛选|超出分页上限/.test(e.message))throw e
+    const msg=/列表未识别|分页未生效|定位客户或聊天区/.test(e.message)?e.message:'客户列表刷新或定位不成功'
+    yield {staffGap:true,staff:staffCount,reason:'员工 '+staffCount+'：'+msg+'。已标记待重试，继续下一位员工'}
+   }
   }
+  if(!staffCount)fail('未找到可用员工，请重新识别左边员工行')
+  this.log('员工列表检查结束，共 '+staffCount+' 位员工')
  }
  async read(chat){
-  const warnings=[],files=[],links=new Map(),chunks=[]
+  const warnings=[],files=[],links=new Map(),chunks=[],pixels=new Map()
+  let pixelBudget=28*1024*1024
   const snap=async(action='read')=>chat.evaluate((e,action)=>{
     if(action==='up')e.scrollTop=0
     if(action==='down')e.scrollTop+=Math.max(35,e.clientHeight*.75)
     let links=[]
-    for(let el of e.querySelectorAll('a[href],img[src],img[data-src]')){
+    for(let el of e.querySelectorAll('a[href],img[src],img[data-src],img[data-original]')){
       if(el.closest('[class*="avatar" i],[class*="emoji" i],[class*="face-icon" i],[aria-hidden=true]'))continue
       const img=el.tagName==='IMG'
       if(img&&el.getBoundingClientRect().width<58&&el.getBoundingClientRect().height<58)continue
-      if(img&&el.closest('a[href]')&&/\.(png|webp|jpe?g|gif|bmp)(?:\?|$)/i.test(el.closest('a[href]').href))continue
-      if(img&&el.naturalWidth&&Math.max(el.naturalWidth,el.naturalHeight)<90)continue
-      let href=img?(el.currentSrc||el.src||el.getAttribute('data-src')):el.href
-      if(!href||href.length>7000||/收款码|付款|转账|二维码|支付凭证|身份证|银行卡|发票|个人简历|报价单|avatar|qrcode/i.test([el.alt,el.title,el.download,el.innerText,href].join(' ')))continue
+      if(img&&el.naturalWidth&&Math.max(el.naturalWidth,el.naturalHeight)<75&&!el.getAttribute('data-src'))continue
+      let href=img?(el.currentSrc||el.src||el.getAttribute('data-src')||el.getAttribute('data-original')):el.href
+      if(!href||href.length>7000&&!/^data:image\/(?:png|jpeg|webp);base64,/i.test(href)||href.length>8*1024*1024||/收款码|付款|转账|二维码|支付凭证|身份证|银行卡|发票|个人简历|报价单|avatar|qrcode/i.test([el.alt,el.title,el.download,el.innerText,href].join(' ')))continue
       let u;try{u=new URL(href,location.href)}catch{continue}
       let name=img?'':el.download||el.innerText.trim()
       if(!img&&!el.download&&!/\.(docx?|xlsx?|pptx?|pdf|txt|png|jpe?g|webp|bmp|gif|zip|rtf)(?:[?#\s]|$)|下载|附件/i.test(name+' '+u.pathname))continue
@@ -215,7 +249,27 @@ module.exports=class Collector{
    blocked ||= a.blocked
    let last=chunks.at(-1)||[],lines=a.lines
    if(lines.join('\n')!==last.join('\n'))chunks.push(lines)
-   for(let [href,name,img]of a.links)links.set(href,{href,name,img})
+   for(let [href,name,img]of a.links){
+    if(links.size>=48&&!links.has(href))continue
+    links.set(href,{href,name,img})
+    if(!img||pixels.has(href)||pixels.size>=24||pixelBudget<10000)continue
+    // Keep natural pixels while this exact image is in the virtual message viewport.
+    const pic=await chat.evaluate((el,href)=>{
+     const target=[...el.querySelectorAll('img')].find(n=>(n.currentSrc||n.src)===href)
+     if(!target?.complete||Math.max(target.naturalWidth,target.naturalHeight)<80||target.naturalWidth*target.naturalHeight>14000000)return null
+     const r=target.getBoundingClientRect(),b=el.getBoundingClientRect()
+     if(r.bottom<b.top||r.top>b.bottom||r.width<42||r.height<42)return null
+     try{
+      const c=document.createElement('canvas')
+      const ratio=Math.min(1,2450/Math.max(target.naturalWidth,target.naturalHeight))
+      c.width=Math.max(1,Math.round(target.naturalWidth*ratio));c.height=Math.max(1,Math.round(target.naturalHeight*ratio))
+      const ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(target,0,0,c.width,c.height)
+      const url=c.toDataURL('image/png')
+      return url.length<10*1024*1024?url.split(',')[1]:null
+     }catch{return null}
+    },href).catch(()=>null)
+    if(pic){const buf=Buffer.from(pic,'base64');if(buf.length<=pixelBudget){pixels.set(href,buf);pixelBudget-=buf.length}}
+   }
    if(a.height-a.top<=a.view+2){
     if(++stable>=2)break
     await pause(Math.min(850,Math.max(400,this.delay/2)))
@@ -231,15 +285,25 @@ module.exports=class Collector{
    lines.push(...chunk.slice(n))
   }
   let text=lines.join('\n').trim(),budget=36*1024*1024,attempts=0
-  if(blocked||![...links.values()].some(x=>!x.img)&&/\.(?:pdf|docx?|xlsx?|pptx?|zip)(?:[^\w]|$)/i.test(text))warnings.push('可能存在非链接附件，需手动核对')
+  const cards=await readCards(this,chat,files,warnings)
+  budget-=files.reduce((n,f)=>n+f.buffer.length,0)
+  if(!cards&&![...links.values()].some(x=>!x.img)&&/\.(?:pdf|docx?|xlsx?|pptx?|zip)(?:[^\w]|$)/i.test(text))warnings.push('发现非链接文件卡片，未能取得原文件，请核对下载按钮')
   const hostList=String(this.c.allowedHosts||'').toLowerCase().split(/[,，\s]+/).filter(Boolean)
   const docOrigin=await chat.evaluate(e=>location.origin)
   for(let {href,name,img} of [...links.values()].sort((a,b)=>Number(a.img)-Number(b.img))){
    await this.gate()
-   if(++attempts>24||budget<=0){warnings.push('超过单次附件限额');break}
+   if(++attempts>24||budget<=0||files.length>=24){warnings.push('超过单次附件限额');break}
    let url=new URL(href)
    const visibleImage=async()=>{
     if(!img)return false
+    const pixelsHere=pixels.get(href)
+    if(pixelsHere&&pixelsHere.length<=budget){
+     if(files.some(f=>f.buffer.equals(pixelsHere)))return true
+     files.push({name:'通知图片'+(files.length+1)+'.png',buffer:pixelsHere,rendered:true})
+     warnings.push('部分图片使用页面加载的清晰像素副本')
+     budget-=pixelsHere.length
+     return true
+    }
     try{
       const nodes=chat.locator('img')
       const index=await nodes.evaluateAll((nodes,href)=>nodes.findIndex(n=>(n.currentSrc||n.src||n.getAttribute('data-src'))===href&&n.complete&&n.naturalWidth>=80&&n.naturalHeight>=80),href)
@@ -250,7 +314,7 @@ module.exports=class Collector{
       const buffer=await node.screenshot({type:'png',timeout:3500,animations:'disabled'})
       if(buffer.length>budget)return false
       if(files.some(x=>x.buffer.equals(buffer)))return true
-      files.push({name:'页面图片'+(files.length+1)+'.png',buffer})
+      files.push({name:'页面图片'+(files.length+1)+'.png',buffer,rendered:true})
       budget-=buffer.length
       warnings.push('个别图片仅取得页面显示版本，模糊处请核对')
       return true
@@ -286,6 +350,7 @@ module.exports=class Collector{
     try{fn=decodeURIComponent(fn)}catch{}
     let ext=(fn+' '+url.pathname).match(/\.(docx?|pdf|pptx?|xlsx?|zip|txt|jpe?g|png|bmp|webp|gif|rtf)(?:[?#\s]|$)/i)?.[1]?.toLowerCase()
     ext=ext||({'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/bmp':'bmp','application/pdf':'pdf','text/plain':'txt','application/zip':'zip'})[r.mime]
+    if(!ext)ext=({'application/vnd.openxmlformats-officedocument.wordprocessingml.document':'docx','application/msword':'doc','application/x-zip-compressed':'zip'})[r.mime]
     if(!ext)throw Error()
     if(/收款码|付款|转账|二维码|支付凭证|身份证|银行卡|发票|个人简历|报价单|avatar|qrcode/i.test(fn))continue
     if(files.some(f=>f.buffer.equals(buffer)))continue

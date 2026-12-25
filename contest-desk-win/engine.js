@@ -126,7 +126,7 @@ class Engine{
      const ext=path.extname(f.name).toLowerCase()
      if(!/^\.(docx?|pdf|txt|xlsx?|pptx?|png|jpe?g|webp|zip|bmp|gif|rtf)$/.test(ext))continue
      const short=r.比赛名称.replace(/[\x00-\x1f\\\/:*?"<>|]/g,'').slice(0,36).trim()
-     const file=(short?short+'-':'')+id+'-'+f.h.slice(0,12)+ext
+     const file=(f.rendered?'页面副本-':'')+(short?short+'-':'')+id+'-'+f.h.slice(0,12)+ext
      if(this.c.keepFiles&&(fresh.includes(f)||!p)){
        const dir=path.join(this.c.archiveDir,date);fs.mkdirSync(dir,{recursive:true})
        if(!fs.existsSync(path.join(dir,file)))fs.writeFileSync(path.join(dir,file),f.buffer,{flag:'wx'})

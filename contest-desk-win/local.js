@@ -16,15 +16,16 @@ async function ocr(buffer){
 }
 async function terminate(){const w=worker;worker=null;if(w)await w.terminate().catch(()=>{})}
 const strip=s=>String(s||'').replace(/\b1[3-9]\d{9}\b|[\w.+-]+@[\w.-]+\.\w+|https?:\/\/\S+|\d{14,}/g,'[已隐藏]').replace(/(?:姓名|地址|身份证|手机号|电话|微信|QQ|联系人)[：:].*$/gm,'').trim().slice(0,1500)
-const topic=/大赛|比赛|竞赛|征文|评选|评比|征集活动|技能赛|征稿|选拔赛|说课赛|展示交流活动|优秀.{0,15}遴选/
-const legal=/大学生|中小学|参赛|报名|投稿|主办|评审|作品|报送|征集|评选|征文|赛道|征稿|参评/
+const topic=/大赛|比赛|竞赛|征文|评选|评比|展评|征集|评优|教学比武|技能比武|遴选|技能赛|征稿|选拔赛|说课赛|展示交流活动|优秀.{0,15}遴选/
+const legal=/大学生|中小学|参赛|展评|遴选|报名|投稿|主办|评审|作品|报送|征集|评选|征文|赛道|征稿|参评/
 const privateFile=/收款码|付款码|转账成功|微信支付|付款成功|电子发票|银行账号|身份证号码|交易单号|支付宝账单|报价单|聊天截图|校验码|个人简历/
 function readNotice(text,i){
- const lines=text.normalize('NFKC').replace(/[ \t]+/g,'').split(/[\r\n。；;]+/).map(s=>s.trim()).filter(x=>x&&x.length<420)
+ const lines=text.normalize('NFKC').replace(/[ \t]+/g,'').replace(/(的通知|活动方案|竞赛规程|征稿启事|实施方案)(?=[^，。、\n])/g,'$1\n').split(/[\r\n。；;]+/).flatMap(t=>t.trim().match(/.{1,400}/gu)||[]).filter(Boolean)
  const all=lines.join('\n')
  if(privateFile.test(all)||!topic.test(all)||!legal.test(all))return null
- const proof=lines.filter(x=>/参赛对象|参赛要求|报名时间|作品要求|投稿要求|材料要求|报送要求|征文要求|评选范围|评选对象|参赛作品|比赛内容|参赛材料|提交材料|截[止至]|报送时间|参评对象|报送方式|征文主题|活动对象|参赛条件|参赛范围|参赛资格|征集对象|作品报送|比赛时间|报名方式|评审标准|比赛形式|评选条件|征稿要求|比赛要求|评分标准|作品形式/.test(x))
+ const proof=lines.filter(x=>/参赛(?:者|选手|教师|人员|单位|团队)?(?:须|应|需|请)|作品(?:须|应|需|限)|提交.{0,25}(?:教学设计|视频|说课|课件|文稿|材料|作品)|参赛对象|参赛要求|报名时间|作品要求|投稿要求|材料要求|报送要求|征文要求|评选范围|评选对象|参赛作品|比赛内容|参赛材料|提交材料|截[止至]|报送时间|参评对象|报送方式|征文主题|活动对象|参赛条件|参赛范围|参赛资格|征集对象|作品报送|比赛时间|报名方式|报送内容|遴选要求|参评要求|参评材料|材料报送|作品提交|评比要求|赛项设置|评审标准|比赛形式|评选条件|征稿要求|比赛要求|评分标准|作品形式/.test(x))
  if(!proof.length||!/(参赛|作品|投稿|报送|报名|征文|评选|评审|参评)/.test(all))return null
+ if(!proof.some(x=>x.length>=7&&/[:：].{2}|须|应|需|请|要求.{2}|提交.{2}|\d.{0,5}[月日点时分]/.test(x))&&!lines.some((x,i)=>proof.includes(x)&&/提交|报送|字数|参赛|作品|教学设计|材料|报名|20\d\d年/.test(lines[i+1]||'')))return null
  const candidates=lines.slice(0,18).filter(x=>x.length>=5&&x.length<=104&&topic.test(x)&&!/客户|总价|¥|￥|咨询|询价|怎么做|需要做|可以做|多少钱|客户要求|稿费|接单|这次比赛|本次比赛|比赛时间[：:]|比赛要求[：:]/.test(x))
  const line=candidates.find(x=>/关于|举办|通知|方案|20\d\d|第.{1,6}届/.test(x))||candidates[0]
  if(!line||!/通知|方案|主办|举办|组委会|主办单位|征稿启事|征文启事|征集启事|大赛章程|参赛指南/.test(all)&&proof.length<2)return null
@@ -55,10 +56,10 @@ class LocalAnalyzer{
  async analyze(rec){
   const warnings=[...rec.warnings],records=[]
   for(const [i,f] of rec.files.entries()){
-   if(!/\.(docx|xlsx|pptx|pdf|txt|png|webp|jpe?g)$/i.test(f.name)){warnings.push('旧版或压缩材料暂未自动识别');continue}
+   if(!/\.(docx?|xlsx|pptx|pdf|txt|png|webp|jpe?g)$/i.test(f.name)){warnings.push('此格式无法解析，需复核');continue}
    try{
     this.log('正在本机识别第 '+(i+1)+' 份材料')
-    const parts=await Analyzer.readFile(f.name,f.buffer,true)
+    const parts=await Analyzer.readFile(f.name,f.buffer,true,true)
     warnings.push(...parts.warnings)
     let body=parts.text||''
     for(const picture of parts.images){
@@ -66,7 +67,7 @@ class LocalAnalyzer{
       if(img.length)body+='\n'+await ocr(img)
     }
     const r=readNotice(body,i)
-    if(r)records.push(r)
+    if(r){if(f.rendered)r.备注+=' 图片为页面副本。';if(f.fromZip)r.备注+=' 来自压缩包内已核对的材料。';records.push(r)}
     else if(topic.test(body))warnings.push('有比赛字样但未找到明确通知和要求，仅本机提示')
     else if(parts.images.length&&body.trim().length<12)warnings.push('图片文字太少，未上传')
    }catch{warnings.push('附件解析未完成，未上传该附件')}

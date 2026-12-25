@@ -1,12 +1,27 @@
 'use strict'
 // Use only the visible conversation page. Never infer ownership from a changed highlight alone.
-const detect=require('./layout.js')
+const {rightSide,describeRow}=require('./panel.js')
 const pause=ms=>new Promise(done=>setTimeout(done,ms))
 const ttl={timeout:1600}
 function rowIdentity(e,s){
- const t=e.innerText.trim(),id=[s.idAttr,'data-customer-id','data-user-id','data-id','data-row-key'].filter(Boolean).map(k=>e.getAttribute(k)).find(Boolean)
- const first=t.split(/\n/).find(l=>l&&!/^(\d{1,2}:\d\d|昨天|\d{4}-\d+-\d+)$/.test(l))||''
- return [id||(s.name&&e.querySelector(s.name)?.innerText.trim())||first.replace(/\s+\d\d?:\d\d$/,''),!!id]
+ const id=[s.idAttr,'data-customer-id','data-external-userid','data-client-id','data-contact-id','data-user-id','data-id','data-row-key'].filter(Boolean).map(k=>e.getAttribute(k)).find(Boolean)
+ const lines=e.innerText.trim().split(/\n/).map(t=>t.trim())
+ const nameEl=e.querySelector('[class*="nickname" i],[class*="user-name" i],[class*="customer-name" i],[class*="username" i]')
+ const first=lines.find(l=>l&&!/^(\d{1,2}:\d\d|昨天|前天|刚刚|\d{4}-\d+-\d+|\d+(分钟|小时|天)前|新|未读)$/.test(l))||''
+ const name=(s.name&&e.querySelector(s.name)?.innerText.trim())||nameEl?.title||nameEl?.innerText?.trim()||first
+ const clean=name.replace(/\s*(刚刚|昨天|\d+分钟前|\d+小时前|\d+天前|\d\d?:\d\d)\s*$/,'').replace(/[\s\u200b]+/g,' ').trim()
+ const stable=clean.replace(/\s*[(（]\d+[)）]\s*$/,'').trim()||clean||name
+ let slot=e.getAttribute('aria-posinset')||e.getAttribute('data-index')||e.getAttribute('data-item-index')
+ if(slot==null){
+  let p=e.parentElement
+  while(p&&p!==document.body&&!(/auto|scroll|overlay/.test(getComputedStyle(p).overflowY)&&p.scrollHeight>p.clientHeight+1))p=p.parentElement
+  const base=p&&p!==document.body?p:e.parentElement
+  const y=e.getBoundingClientRect().top-base.getBoundingClientRect().top+base.scrollTop
+  slot='y'+Math.round(y/4)
+ }
+ const service=/^(?:加载中|正在加载|加载更多|暂无(?:更多)?(?:数据|客户)|没有更多(?:了|数据)?|已经到底了|返回顶部|全部|未流失|已流失|查看全部|下一页|上一页)[.。\s…]*$/
+ const skip=!id&&(service.test(e.innerText.trim())||e.matches('[role=separator],[aria-hidden=true],.loading,.load-more,.list-footer,.list-header,.empty'))
+ return [id||stable,!!id,String(slot),skip]
 }
 // Pick an actual point on the customer name line. Never activate a tag, link, menu or action button.
 function clickPoint(e,attempt){
@@ -38,60 +53,76 @@ function clickPoint(e,attempt){
 function remember(el){
  return {el,first:el.firstElementChild,last:el.lastElementChild,child:el.firstElementChild?.firstElementChild}
 }
-// Evaluated in the same frame. Keep the transcript in memory only. No names or message text enter the logs.
-function observe(el,{row,old}){
- if(!row||!row.isConnected||!el.isConnected||el.matches('body,html')||el.contains(row)||row.contains(el))return null
+function observe(el,row){
+ if(!el.isConnected||el.matches('body,html'))return null
  const box=el.getBoundingClientRect()
- if(box.width<70||box.height<40||!el.getClientRects().length)return null
+ if(box.width<65||box.height<32||!el.getClientRects().length)return null
  const normal=t=>String(t||'').normalize('NFKC').replace(/[\s\u200b-\u200f\ufeff]/g,'').replace(/[@＠](微信|企业微信|微信用户|外部联系人).*$/,'').replace(/\.{2,}$/,'').toLowerCase()
- const line=(row.innerText||'').trim().split('\n').map(s=>s.trim()).filter(Boolean)
- let name=normal(line.find(s=>!/^(\d\d?:\d\d|昨天|刚刚|\d+[分小][钟时]前)$/.test(s))||'')
- const keys=['data-customer-id','data-client-id','data-contact-id','data-external-userid']
  let sameId=false,wrongId=false
- for(const k of keys){
-  const a=row.getAttribute(k),b=el.getAttribute(k)
+ for(const [k,a] of row.ids){
+  const b=el.getAttribute(k)
   if(a&&b){if(a===b)sameId=true;else wrongId=true}
  }
- const active=a=>a&&(/(?:^|[\s_-])(?:active|selected|current|checked|chosen|on)(?:[\s_-]|$)/i.test(a.className||'')||a.matches('[aria-selected=true],[aria-current=true],[data-selected=true]'))
- const selected=active(row)
- const elsewhere=!selected&&Array.from(row.parentElement?.children||[]).some(a=>a.localName===row.localName&&active(a))
+ const selected=row.selected,elsewhere=row.other
  let label=''
  // The conversation heading belongs to the right-hand panel only. Do not treat a message as a heading.
  for(let node=el,i=0;node&&i<9&&!label;node=node.parentElement,i++){
-  if(node.contains(row))break
+  if(node.getBoundingClientRect().left<row.right-46)break
   for(let p=node.previousElementSibling,j=0;p&&j<6&&!label;p=p.previousElementSibling,j++){
    const b=p.getBoundingClientRect()
-   if(p.contains(row)||b.width<20||b.height<3||b.bottom>box.top+15||b.bottom<box.top-195||b.right<box.left+40||b.height>220)continue
+   if(b.width<20||b.height<3||b.bottom>box.top+15||b.bottom<box.top-195||b.right<box.left+40||b.height>220)continue
    const h=(p.innerText||'').replace(/\s+/g,'')
    const m=h.match(/与(.{1,100}?)的聊天(?:记录)?/)
    if(m)label=normal(m[1])
   }
  }
- const matched=!!(label&&name&&(label===name||Math.min(label.length,name.length)>=5&&(label.startsWith(name)||name.startsWith(label))&&(/…|\.{2,}/.test(line[0])||name.endsWith('@')||name.includes('@'))))
- const conflict=wrongId||!!(label&&name&&!matched&&!sameId)||elsewhere
+ const names=row.names.map(normal).filter(Boolean)
+ const matched=!!label&&names.some(n=>label===n||Math.min(label.length,n.length)>=5&&(label.startsWith(n)||n.startsWith(label))&&row.names.some(k=>/…|\.{2,}/.test(k)))
+ const conflict=wrongId||!!(label&&names.length&&!matched&&!sameId)||elsewhere
  const text=(el.innerText||'').replace(/\r/g,'').trim()
  const media=[...el.querySelectorAll('img[src],img[data-src],a[href],video[src]')].filter(n=>!n.closest('[class*="avatar" i],[class*="emoji" i],[aria-hidden=true]')&&(n.tagName!=='IMG'||n.width>52||n.height>52))
  const files=media.map(n=>(n.currentSrc||n.src||n.href||n.getAttribute('data-src')||'').split(/[?#]/)[0])
  const busy=el.matches('[aria-busy=true]')||[...el.querySelectorAll('[aria-busy=true],.ant-spin-spinning,.el-loading-mask,.loading-mask')].some(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden')
  const ready=!busy&&!!(files.length||text&&!/^(?:加载中|正在加载|请稍候|消息|导出聊天|下载中心|请选择客户|请选择会话)[\.…。 ]*$/.test(text))
- const replaced=!!old&&(el!==old.el||!!(old.first&&!el.contains(old.first)&&old.last&&!el.contains(old.last))||!!(old.child&&!el.contains(old.child)))
+ const replaced=false
  const ids=[...el.querySelectorAll('[data-message-id],[data-msg-id]')].map(n=>n.getAttribute('data-message-id')||n.getAttribute('data-msg-id'))
  return {sig:JSON.stringify([text,files,ids]),selected,elsewhere,conflict,identified:matched||sameId,
   hasTitle:!!label,ready,replaced,media:files.length>0,content:!!(files.length||ids.length||/\d{1,2}:\d{2}/.test(text)),busy}
 }
-async function currentChat(b){
- let key=b.s.chat
+async function currentChat(b,target){
+ const key=b.s.chat
+ let fresh=''
  if(b.c.simple&&!b.s.pin_chat){
-  const fresh=await detect.panel(b.root()).catch(()=>'')
-  if(fresh){key=fresh;b.s.chat=fresh}
+  fresh=await target.evaluate(rightSide,key).catch(()=>{b.panelIssue='定位右侧消息区时页面已刷新';return ''})
  }
- if(!key)return null
- const loc=b.root().locator(key)
- return (await loc.count()===1&&await loc.isVisible())?loc:null
+ for(const selector of [fresh,key].filter(Boolean)){
+  const list=b.root().locator(selector)
+  const n=await list.count().catch(()=>0)
+  if(!n||n>14){b.panelIssue='找不到右侧消息列表，请重新识别三栏';continue}
+  const visible=[]
+  for(let i=0;i<n;i++){
+   const item=list.nth(i)
+   if(await item.isVisible().catch(()=>false))visible.push(item)
+  }
+  if(visible.length===1)return visible[0]
+  b.panelIssue=visible.length?'有多个右侧消息区，请重新指定聊天气泡所在区':'右侧消息区暂时隐藏'
+ }
+ return null
 }
-async function snapshot(chat,target,old){
+async function snapshot(chat,target,old,b){
  if(!chat)return null
- return chat.evaluate(observe,{row:target,old},ttl).catch(()=>null)
+ try{
+  const row=await target.evaluate(describeRow)
+  if(!row){b.panelIssue='客户行已刷新';return null}
+  const data=await chat.evaluate(observe,row,ttl)
+  if(!data){b.panelIssue='消息区尺寸异常或内容已移除';return null}
+  if(old)data.replaced=await old.evaluate(a=>!a.el.isConnected||
+    !!(a.first&&!a.first.isConnected&&a.last&&!a.last.isConnected)||!!(a.child&&!a.child.isConnected)).catch(()=>false)
+  return data
+ }catch(err){
+   b.panelIssue=/timeout/i.test(err.message)?'等待右侧聊天超时':/strict mode/i.test(err.message)?'右侧消息区定位不唯一':'读取消息区失败，请手动指认聊天气泡所在区'
+   return null
+ }
 }
 function proven(s,before,prior,context){
  if(!s?.ready||s.conflict)return false
@@ -109,7 +140,7 @@ function proven(s,before,prior,context){
  return !!(trusted||s.content||!s.hasTitle&&before)
 }
 async function switchAndRead(b,row,id,ctx){
- let why='未确认聊天切换'
+ let why='未确认聊天切换';b.panelIssue=''
  const handles=[]
  try{
   await b.gate()
@@ -119,19 +150,19 @@ async function switchAndRead(b,row,id,ctx){
   handles.push(target)
   const verify=async()=>{
    if(await target.evaluate(t=>t.isConnected).catch(()=>false)){
-    return target.evaluate(rowIdentity,b.s).then(x=>x[0]===id).catch(()=>false)
+    return target.evaluate(rowIdentity,b.s).then(x=>x[0]===id&&(x[1]||!ctx.slot||ctx.slot===x[2])).catch(()=>false)
    }
    const fresh=await row.elementHandle(ttl).catch(()=>null)
    if(!fresh)return false
    handles.push(fresh)
-   const [name,strong]=await fresh.evaluate(rowIdentity,b.s)
-   if(name!==id||!strong&&!await fresh.evaluate(el=>/active|selected|current/i.test(el.className)||el.matches('[aria-selected=true]')))return false
+   const [name,strong,slot]=await fresh.evaluate(rowIdentity,b.s)
+   if(name!==id||!strong&&ctx.slot&&slot!==ctx.slot||!strong&&!await fresh.evaluate(el=>/active|selected|current/i.test(el.className)||el.matches('[aria-selected=true]')))return false
    target=fresh
    return true
   }
   if(!await verify())return {error:'客户列表位置已变化'}
-  const start=await currentChat(b)
-  const before=await snapshot(start,target,null)
+  const start=await currentChat(b,target)
+  const before=await snapshot(start,target,null,b)
   const old=start&&await start.evaluateHandle(remember,undefined,ttl).catch(()=>null)
   if(old)handles.push(old)
   let panel=start,last=null,confirmed=null
@@ -149,13 +180,13 @@ async function switchAndRead(b,row,id,ctx){
    const end=startAt+(attempt?2700:Math.max(3000,b.delay+1250))
    let prevSig=null,stable=0
    await pause(attempt?250:Math.min(b.delay,700))
-   panel=await currentChat(b)
+   panel=await currentChat(b,target)
    for(let poll=0;Date.now()<end;poll++){
     await b.gate()
-    if(!panel||poll===4)panel=await currentChat(b)
+    if(!panel||poll===4)panel=await currentChat(b,target)
     if(!await verify())return {error:'客户行已变化，未读取'}
-    last=await snapshot(panel,target,old)
-    if(!last){panel=null;why='右侧消息区已变化'}
+    last=await snapshot(panel,target,old,b)
+    if(!last){panel=null;why=b.panelIssue||'找不到可见的聊天区'}
     else if(last.conflict)why=last.elsewhere?'中间客户行没有选中':'右侧聊天标题与客户不符'
     else if(!last.ready)why='右侧聊天仍在加载或内容为空'
     else why='未确认新消息已替换上一位的聊天'
@@ -174,7 +205,7 @@ async function switchAndRead(b,row,id,ctx){
   const rec=ctx.preview?{files:[],text:'',warnings:[]}:await b.read(panel)
   await b.gate()
   if(!await verify())return {error:'客户行已更换，本次内容未保存'}
-  const after=await snapshot(panel,target,old)
+  const after=await snapshot(await currentChat(b,target),target,old,b)
   if(!after?.ready||after.conflict||confirmed.identified&&!after.identified||confirmed.selected&&!after.selected||
     !await verify()||ctx.last&&after.sig===ctx.last.sig&&(!after.identified||!after.replaced||after.media)){
    return {error:'读取后未能再次确认客户，已丢弃本次内容'}

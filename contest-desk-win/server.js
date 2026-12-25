@@ -29,6 +29,7 @@ function autostart(enabled){
  const args=enabled?['add',key,'/v','ContestDesk','/t','REG_SZ','/d','"'+exe+'" --auto','/f']:['delete',key,'/v','ContestDesk','/f']
  const r=cp.spawnSync(reg,args,{windowsHide:true});if(r.status!==0&&enabled)fail('当前用户不允许设置开机启动')
 }
+const {expand}=require('./materials.js')
 const {LocalAnalyzer,LocalBook,terminate}=require('./local.js')
 const startUrl='https://zmwk.cn/index/login'
 function verifyConfig(c){
@@ -73,7 +74,7 @@ function persist(p){
  db.set('settings',secret(JSON.stringify(c),true));cfg=c
  return mask(cfg)
 }
-const emptyStats=()=>({lastError:'',unconfirmed:0,noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
+const emptyStats=()=>({lastError:'',staff:0,materials:0,accepted:0,uploaded:0,pendingFiles:0,gaps:0,unconfirmed:0,noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
 let run={active:false,phase:'等待任务',paused:false,stop:false,date:'',...emptyStats()},logs=[],preview=null,browser,lock=false,current=null
 function clean(m){
  let s=String(m?.message||m||'错误').split('\n')[0]
@@ -81,7 +82,7 @@ function clean(m){
  for(const k of [cfg.appSecret,cfg.apiKey,cfg.appId])if(k)s=s.replaceAll(k,'***')
  return s.replace(/https?:\/\/[^\s]+/gi,'[地址]').replace(/1[3-9]\d{9}/g,'[号码]').slice(0,180)
 }
-function log(v){logs.push(bj().slice(11)+'  '+clean(v));logs=logs.slice(-140)}
+function log(v){const staff=typeof v==='string'&&/^正在检查第 (\d+) 位员工/.exec(v);if(run.active&&staff)run.staff=Number(staff[1]);logs.push(bj().slice(11)+'  '+clean(v));logs=logs.slice(-140)}
 function issue(v){run.lastError=clean(v);log(run.lastError)}
 function notify(v){log(v);console.log('NOTICE '+clean(v))}
 const gate=async()=>{while(run.paused&&!run.stop)await sleep(250);if(run.stop)fail('任务已手动停止')}
@@ -112,6 +113,17 @@ async function execute(date,kind){
  preview=null
  const c=config(),f=c.cloud?new Feishu(c,log):new LocalBook(c,db)
  run.quick=quick
+ run.destination=c.cloud?'飞书':'本机'
+ if(c.cloud&&!dry){
+  const upload=f.upload.bind(f)
+  f.upload=async(bytes,name)=>{
+   log('正在上传比赛文件到飞书原件文件夹')
+   const url=await upload(bytes,name)
+   run.uploaded++
+   log('飞书原件文件夹已接收第 '+run.uploaded+' 份材料，正在核对表格记录')
+   return url
+  }
+ }
  const ai=c.aiConsent?new Analyzer(c,log):new LocalAnalyzer(c,log),engine=new Engine(c,db,f,log)
  const result=c.cloud?'飞书':'本机'
  let outcome='未完成',ok=false,initialized=false
@@ -119,37 +131,40 @@ async function execute(date,kind){
    if(!dry)verifyConfig(c)
    log('咨询日期 '+date+' · '+(dry?'只读':result))
    const b=session(),unique=new Set()
-   for await(const rec of b.scan(date,quick?3:small?1:0,quick)){
+   for await(let rec of b.scan(date,quick?3:small?1:0,quick)){
     await gate()
+    if(rec.staffGap){run.gaps++;run.failed++;issue(rec.reason);continue}
     if(rec.unconfirmed){
      run.unconfirmed++;run.failed++;issue(rec.reason)
      run.phase=quick?'试切换中':'继续查看下一位'
      continue
     }
     if(quick){run.seen++;run.finished++;continue}
+    if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified2|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified22|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
+    run.materials+=rec.files.length
     if(dry){
       preview={summary:'首位客户已读取，发现 '+rec.files.length+' 个文件或图片。没有上传。',warnings:rec.warnings,records:[]}
       run.finished++;continue
     }
     if(!rec.files.length){
       const problems=rec.warnings.filter(x=>!/未找到客户ID/.test(x))
-      if(problems.length){issue('第 '+run.seen+' 位客户，'+problems.join('、')+'。未上传');run.failed++}
+      if(problems.length){run.pendingFiles++;issue('第 '+run.seen+' 位客户，'+problems.join('、')+'。未上传');run.failed++}
       else{run.noFile++;run.finished++;log('第 '+run.seen+' 位客户没有附件，跳过')}
       continue
     }
-    if(!small&&engine.get(doneKey,false)){run.skipped++;run.finished++;continue}
+    if(!small&&engine.get(doneKey,false)){run.skipped++;run.finished++;log('该客户的本次材料此前已处理，跳过重复上传');continue}
     try{
      run.phase='核对比赛文件'
      log('第 '+run.seen+' 位客户，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v2|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     const cacheKey='ai|v22|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
      let answer=engine.get(cacheKey,null)
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
-      if(c.aiConsent&&!c.sendImages&&rec.files.some(f=>/\.(png|jpeg|jpg|webp|pdf)$/i.test(f.name))){
+      if(c.aiConsent&&rec.files.some(f=>/\.(doc|png|jpeg|jpg|webp|pdf)$/i.test(f.name))){
        const local=await new LocalAnalyzer(c,log).analyze(rec)
        const accepted=new Set(answer.records.flatMap(r=>r.fileIndexes))
        answer.records.push(...local.records.filter(r=>!accepted.has(r.fileIndexes[0])))
@@ -157,8 +172,11 @@ async function execute(date,kind){
       }
       if(answer.records.length)engine.put(cacheKey,answer)
      }
-     const verified=answer.records.filter(r=>r.比赛名称&&Array.isArray(r.fileIndexes)&&r.fileIndexes.length&&r.fileIndexes.every(i=>Number.isInteger(i)&&rec.files[i]?.buffer?.length&&/\.(docx|xlsx|pptx|pdf|txt|jpeg|jpg|webp|png)$/i.test(rec.files[i].name)&&Array.isArray(r.fileEvidence)&&r.fileEvidence.some(v=>v.fileIndex===i&&v.title&&v.requirement)))
+     const verified=answer.records.filter(r=>r.比赛名称&&Array.isArray(r.fileIndexes)&&r.fileIndexes.length&&r.fileIndexes.every(i=>Number.isInteger(i)&&rec.files[i]?.buffer?.length&&/\.(docx?|xlsx|pptx|pdf|txt|jpeg|jpg|webp|png)$/i.test(rec.files[i].name)&&Array.isArray(r.fileEvidence)&&r.fileEvidence.some(v=>v.fileIndex===i&&v.title&&v.requirement)))
      if(verified.length){
+      const accepted=new Set(verified.flatMap(r=>r.fileIndexes)).size
+      run.accepted+=accepted
+      log('员工 '+rec.staff+' 的第 '+rec.position+' 位客户确认比赛文件 '+accepted+' 份，正在查询已有记录')
       if(!initialized){await engine.init();initialized=true}
       for(const r of verified){
        await gate()
@@ -168,25 +186,27 @@ async function execute(date,kind){
        log(({added:'新比赛已保存到'+result,updated:'已补充原有比赛',duplicate:'比赛已登记，无需重复上传',review:'材料已收，年份或同名比赛待核实'})[type])
       }
       await engine.refresh()
-     }else{run.noFile++;log('没有核实到比赛通知或要求，已跳过，不写入任何表格')}
+     }else if(answer.warnings.some(x=>/解析|模糊|图片文字太少|超限|无法|明确通知|复核|加密|未授权|特殊链接|下载失败/.test(x))){run.pendingFiles++;log('已找到材料，尚未核实比赛名称和要求，暂未上传')}else{run.noFile++;log('材料中没有核实到比赛通知或要求，未上传')}
      const warnings=answer.warnings.filter(s=>!/未找到客户ID/.test(s)||verified.length)
      if(warnings.length)log('本机提示 · '+warnings.join('，'))
-     if(warnings.some(x=>/下载失败|无法解析|未确认|非链接|聊天内容为空|未授权域名|超时|解析未完成/.test(x))){run.failed++;issue('个别附件未读完整，可重试')}
+     if(warnings.some(x=>/下载失败|无法解析|未确认|非链接|聊天内容为空|未授权域名|超时|解析未完成|超限|加密|需另存|ZIP 无法|结构异常/.test(x))){run.failed++;issue('个别附件未读完整，可重试')}
      else {if(verified.length)engine.put(doneKey,true);run.finished++}
      run.phase='正在查看会话'
     }catch(e){
      if(run.stop)throw e
      run.failed++;issue('这一条没有完成。'+clean(e))
-     if(run.failed>=3&&!run.finished)fail('连续三条未处理成功，请检查连接和权限')
+     // Keep later customers and employees independent from a per-record upload failure.
     }
    }
    if(!run.seen&&!run.failed&&small)fail('没有读到客户，请检查日期和登录状态')
    await gate()
    ok=run.failed===0;outcome=quick?(ok?'试切换结束':'部分切换未确认'):ok?(small?'试读结束':'已完成'):'部分未完成'
    if(quick)log('试切换已核对 '+run.seen+' 位，未确认 '+run.unconfirmed+' 位，未下载或上传附件')
+   if(!dry)log('本次已取得材料 '+run.materials+' 份，核实 '+run.accepted+' 份'+(c.cloud?'，飞书实际接收 '+run.uploaded+' 份':'，仅存本机'))
    if(!ok&&run.unconfirmed&&run.failed===run.unconfirmed){
      run.lastError='有 '+run.unconfirmed+' 位客户未确认切换，已跳过。'+run.lastError+'。请查看详细记录或重新识别三栏。'
    }
+   if(ok&&!small&&run.pendingFiles)outcome='已遍历，部分材料待核实'
    if(ok&&!small&&date<today())db.set(scheduledKey(date),true)
   }catch(e){outcome=run.stop?'已停止':'未完成';if(!run.stop){run.failed++;issue(e)}else log('已手动停止')}
  finally{
