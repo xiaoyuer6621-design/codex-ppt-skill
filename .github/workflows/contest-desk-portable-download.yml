@@ -1,0 +1,63 @@
+name: Verify standalone 2.0 download
+on:
+  push:
+    branches: [contest-desk-win-20261225]
+    paths:
+      - .github/workflows/contest-desk-portable-download.yml
+permissions:
+  contents: write
+jobs:
+  standalone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            contest-desk-win64
+          sparse-checkout-cone-mode: false
+      - name: Make an isolated portable download from the verified archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="$GITHUB_WORKSPACE/contest-desk-win64/ContestDesk-Win64.zip"
+          echo "4da954214f393e29de4ba26cd39edb9ffd4a541ef4158b6f6db1fd71fc2171c6  $ZIP" | sha256sum -c -
+          unzip -tq "$ZIP"
+          mkdir -p "$RUNNER_TEMP/win-download"
+          unzip -qq "$ZIP" -d "$RUNNER_TEMP/win-download"
+          cd "$RUNNER_TEMP/win-download/ContestDesk"
+          test -s ContestDesk.exe
+          test -s app/node.exe
+          test -s app/server.js
+          test -s app/ui.js
+          test -s app/index.html
+          echo "Top-level items"
+          ls -al
+          if find . -type l -print | grep -q .; then exit 1; fi
+          find . -type f -printf '%s %p\n' | sort -rn | sed -n '1,7p'
+          find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/manifest"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/portable-index"
+          export GIT_DIR="$GITHUB_WORKSPACE/.git"
+          export GIT_WORK_TREE="$PWD"
+          export GIT_CONFIG_NOSYSTEM=1
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git read-tree --empty
+          git -c core.autocrlf=false add --force -- .
+          TREE=$(git write-tree)
+          REV=$(git commit-tree "$TREE" -m "ContestDesk 2.0 Windows portable files only")
+          echo "Standalone commit $REV"
+          git push origin "$REV:refs/heads/contestdesk-win2"
+          unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE GIT_CONFIG_NOSYSTEM
+          mkdir -p "$RUNNER_TEMP/verify"
+          cd "$RUNNER_TEMP/verify"
+          URL="https://codeload.github.com/xiaoyuer6621-design/codex-ppt-skill/zip/refs/heads/contestdesk-win2"
+          curl --fail -sSL --retry 4 --retry-all-errors --retry-delay 5 --max-time 170 -o "$RUNNER_TEMP/user.zip" "$URL"
+          unzip -tq "$RUNNER_TEMP/user.zip"
+          unzip -qq "$RUNNER_TEMP/user.zip"
+          cd codex-ppt-skill-contestdesk-win2
+          sha256sum --quiet -c "$RUNNER_TEMP/manifest"
+          test "$(find . -type f | wc -l)" -eq "$(wc -l < "$RUNNER_TEMP/manifest")"
+          echo "Verified public archive $URL"
+          echo "files=$(wc -l < "$RUNNER_TEMP/manifest") size=$(stat -c '%s' "$RUNNER_TEMP/user.zip")"
+          sha256sum "$RUNNER_TEMP/user.zip"
