@@ -263,6 +263,16 @@ async function command(p){
      persist({selectors,url:info.url});browser.c=config();browser.s=selectors
      return selector
     }
+    case 'bind':{
+     const values={cloud:true}
+     for(const k of ['appId','appSecret','folderToken','feishuUrl','mainSheet','mapping'])if(p.data[k]!=null)values[k]=p.data[k]
+     if(!values.appSecret)values.appSecret=values.appId===cfg.appId?cfg.appSecret:''
+     if(!values.appId||!values.appSecret||!values.feishuUrl||!values.folderToken)fail('请填写表格链接、文件夹链接、应用 ID 和应用密钥')
+     if(!/^(?:https:\/\/(?:[\w-]+\.)*feishu\.cn\/drive\/folder\/)?[\w-]+\/?(?:\?.*)?$/.test(values.folderToken))fail('文件夹链接应当包含 /drive/folder/')
+     const remote=new Feishu({...config(),...values},log)
+     await remote.init(headers)
+     persist(values);return '四张工作表已准备，首次写入时验证上传权限'
+    }
     case 'probe':return await new Feishu(config(),log).probe()
     case 'init':await new Feishu(config(),log).init(headers);return '四张工作表及首行字段已准备好，原有其他工作表保留'
     case 'model':return await new Analyzer(config(),log).probe()
@@ -337,13 +347,24 @@ server.listen(0,'127.0.0.1',async()=>{
    p.on('pageerror',e=>err.push(e.message))
    await p.goto(origin+'/#'+key)
    await p.waitForFunction(()=>document.getElementById('time')?.value==='01:00',undefined,{timeout:12000})
+   await p.locator('[data-date=today]').click()
+   const tod=today()
+   assert.equal(await p.locator('#from').inputValue(),tod)
+   await p.locator('[data-date=custom]').click()
+   await p.locator('#from').fill('2025-03-17');await p.locator('#from').dispatchEvent('change')
+   assert.equal(await p.locator('#to').inputValue(),'2025-03-17')
+   await p.locator('[data-date=yesterday]').click()
+   assert.equal(await p.locator('#from').inputValue(),offset(tod,-1))
+   await p.locator('#setupCloud').click()
+   assert.equal(await p.locator('#bind').isVisible(),true)
+   await p.keyboard.press('Escape')
    await p.locator('#nav-setup').click();await p.locator('#url').fill('https://example.invalid/')
-   await p.locator('#save').click()
+   await p.locator('#save').click();await p.waitForTimeout(300)
    await p.waitForFunction(()=>document.querySelector('#toast').textContent.includes('保存'),undefined,{timeout:7000})
    assert.equal((await api({op:'settings'})).value.cfg.url,'https://example.invalid/')
    assert.deepEqual(err,[])
    await ctx.close()
-   console.log('PASS desktop, encrypted settings, authenticated loopback, Edge UI and save')
+   console.log('PASS desktop, encrypted settings, authenticated loopback, Edge UI, current date, history, cloud and save')
    process.exit(0)
   }catch(e){console.error(e.stack);process.exit(2)}
  }

@@ -1,55 +1,54 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>比赛文件智能采集助手</title>
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>比赛文件智能采集助手 · 简易版</title>
 <style>
-*{box-sizing:border-box}body{margin:0;color:#142948;background:#f3f6fa;font:14px/1.65 "Microsoft Yahei UI","Segoe UI",sans-serif}aside{position:fixed;inset:0 auto 0 0;width:209px;color:#d8e5ff;background:#122744;display:flex;flex-direction:column;padding:28px 16px}main{margin-left:209px;max-width:1500px;padding:28px 34px 90px}.brand{font-size:18px;color:white;letter-spacing:1px;font-weight:bold;margin:0 0 32px 7px}.mark{background:#4383fb;color:white;display:inline-block;width:33px;line-height:33px;text-align:center;border-radius:11px;margin-right:9px}small,.hint,p{color:#5b7090;margin:5px 0 12px}small{font-size:12px}b,strong{font-weight:600}h1,h2,h3{line-height:1.45;margin:0 0 12px;font-weight:650}h1{font-size:25px}h2{font-size:18px}h3{font-size:15px}button,input,select,textarea{font:inherit;border-radius:8px;padding:8px 13px;border:1px solid #d1dceb;background:#fff;color:#18467c;min-height:38px}button{cursor:pointer;font-weight:550}button:hover{border-color:#75a3f8;background:#eff6ff}button:disabled{opacity:.56;cursor:wait}.primary{background:#2166e8;color:white;border-color:#2166e8}.primary:hover{background:#1554cf}.warn{color:#ae482b}aside button{width:100%;text-align:left;margin-bottom:5px;color:#cbd8ec;font-weight:400;background:none;border:none;padding:12px 16px}aside button:hover,aside button.active{color:white;background:#284977}aside button.active{box-shadow:inset 3px 0 #75c6ff}aside small{color:#a3b8d6;margin:6px 10px}.fill{flex:1}header,.bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{margin-bottom:17px}header h1{margin:0}.pill{font-size:13px;background:#e0edff;color:#225db5;border-radius:20px;padding:5px 14px}section,.card{background:white;border-radius:14px;border:1px solid #e1e8f2;padding:21px 23px;margin-bottom:16px}.lead{background:linear-gradient(115deg,#184095,#246be2);color:white;border:none}.lead p{color:#e6edff}.lead button{color:#1358c7}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 20px;margin:12px 0}.grid label,.block{display:flex;flex-direction:column;gap:5px;font-size:13px;color:#425a79}.grid input,textarea,select,.block input{width:100%;color:#162e51}.full{grid-column:1/-1}.choice{display:flex;align-items:center;gap:7px;margin:10px 0}input[type=checkbox]{min-height:0;width:16px;height:16px;accent-color:#2166e8}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}.tile{border-radius:12px;padding:16px;background:white;border:1px solid #dee6f3;color:#536b8b}.tile b{display:block;color:#143965;font:600 28px/1.5 "Segoe UI",sans-serif}.tile:nth-child(3) b{color:#16816a}.tile:nth-child(7) b{color:#bc6c11}.tile:last-child b{color:#b44632}.notice{padding:12px 15px;color:#72531c;background:#fffaeb;border-radius:9px;border-left:3px solid #d79727;margin:10px 0}.strip{padding:12px 15px;color:#19558e;background:#eef7ff;border-radius:9px;margin:12px 0}details{margin:13px 0}summary{cursor:pointer;color:#205aac}.picker{display:grid;grid-template-columns:160px minmax(100px,1fr) 90px;gap:10px;align-items:center;margin:10px 0}.picker input{width:100%;min-width:0}#logs,pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.9 "Microsoft Yahei UI",sans-serif;max-height:380px;overflow:auto;margin:6px 0}#logs{min-height:100px;color:#35516e}#toast{position:fixed;bottom:22px;right:30px;max-width:610px;background:#133453;color:white;padding:13px 22px;border-radius:10px;box-shadow:0 4px 20px #192a4d22;z-index:3}#toast:empty{display:none}table{border-collapse:collapse;text-align:left;width:100%;font-size:13px}th,td{padding:10px 7px;border-bottom:1px solid #e8edf4;overflow-wrap:anywhere}th{background:#f5f8fd}#saveBar{position:sticky;bottom:10px;padding:12px;background:#f5f8fdf0;border:1px solid #d6e3f3;border-radius:12px;z-index:2}#saveBar small{margin:0}.tiny{font-size:12px}.scroll{overflow:auto}a{color:#275db3}[hidden]{display:none!important}@media(max-width:960px){aside{width:170px;padding:15px 8px}main{margin-left:170px;padding:18px}.brand{font-size:15px}.grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}.picker{grid-template-columns:110px 1fr 70px}}
+*{box-sizing:border-box}body{margin:0;background:#f2f6fc;color:#152d4e;font:15px/1.62 "Microsoft YaHei UI","Segoe UI",sans-serif}button,input,textarea,select{font:inherit;color:inherit}button{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:white;cursor:pointer;border:1px solid #d2deec;border-radius:10px;padding:9px 19px;font-weight:550;transition:.15s}button:hover{color:#1556d3;background:#f5f9ff;border-color:#6e97ef}button:disabled{cursor:wait;opacity:.68}.primary{color:white;background:#185ce3;border-color:#185ce3}.primary:hover{color:white;background:#104fcb}.quiet{border-color:transparent;background:transparent;padding:5px 9px;color:#446285}.sub{background:#eef4ff;color:#1554c5;border-color:#d6e4ff}.danger{color:#a04434}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}.spread{justify-content:space-between}.fill{flex:1}.inner,main{max-width:1040px;margin:0 auto;padding:0 26px}header{background:white;border-bottom:1px solid #e2e9f2}.inner{height:76px}.brand{font-weight:bold;font-size:20px;display:flex;align-items:center;gap:12px}.logo{display:grid;place-items:center;width:39px;height:39px;background:#1c61df;border-radius:12px}small,p,.hint{color:#5c728f;font-size:14px}p{margin:6px 0 10px}main{padding-top:25px;padding-bottom:64px}section{background:white;border:1px solid #dfe7f2;border-radius:18px;padding:23px 29px;margin:0 0 18px;box-shadow:0 4px 18px #284b8006}h1,h2,h3{margin:0;font-weight:650;line-height:1.5}h1{font-size:23px}h2{font-size:18px}h3{font-size:16px}.pad{padding:21px 0;border-bottom:1px solid #e7edf6}.pad:first-child{padding-top:0}.num{display:inline-grid;place-items:center;font:600 15px "Segoe UI",sans-serif;color:#1956c9;background:#e9f0ff;width:30px;height:30px;margin-right:10px;border-radius:50%}.indent{margin-left:40px}.running{color:#16825a}.dest{background:#f0f5fb;border-radius:10px;padding:11px 14px;margin-top:18px;font-size:14px}.dest button{color:#1959ce}.datebutton{padding:7px 20px;font-weight:400}.datebutton.sel{background:#eaf2ff;color:#124ec9;border-color:#5a91fb;font-weight:bold}.action{display:flex;gap:18px;align-items:center;margin-top:19px}.action button{min-height:52px}.action .primary{flex:1;font-size:18px}.action button#start{letter-spacing:2px}.date{color:#425e83}.tip{padding-top:12px;font-size:13px}#state{background:#eaf2ff;border-radius:30px;padding:4px 13px;color:#2359a6;font-size:13px}#info{margin:10px 0;color:#476386;font-size:14px;overflow-wrap:anywhere}.stats{display:grid;grid-template-columns:repeat(4,1fr);margin:20px 0 12px;gap:8px}.stats div{border-left:1px solid #e2eaf4;padding-left:22px;color:#536b88;font-size:14px}.stats div:first-child{border:0;padding-left:0}.stats b{font:600 30px/1.5 "Segoe UI",Arial;display:block;color:#162e55}.stats .ok b{color:#15855c}details{margin:14px 0 0}summary{cursor:pointer;color:#2d5ba7;font-size:14px}pre{font:13px/1.9 "Microsoft YaHei UI",sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}dialog{width:min(620px,94%);max-height:90vh;border:0;border-radius:17px;padding:24px 28px;color:inherit;box-shadow:0 25px 90px #1d355844}dialog::backdrop{background:#12274066}dialog .top{margin-bottom:14px}dialog .foot{margin-top:18px}dialog .top button{font:22px Arial}input,textarea,select{padding:8px 12px;border-radius:8px;border:1px solid #cddbeb;min-width:0;background:white}label{display:flex;flex-direction:column;gap:5px;font-size:14px;margin-top:12px}label.check{flex-direction:row;align-items:center;gap:9px;font-size:15px}input[type=checkbox]{width:17px;height:17px;accent-color:#185ce3}input:focus,textarea:focus,select:focus{outline:2px solid #729cff}.hint{padding:11px 14px;background:#f1f6ff;border-radius:10px}.note{color:#89521a;background:#fff6e5;border-radius:10px;padding:11px 14px;margin:14px 0}#toast{position:fixed;right:20px;bottom:23px;max-width:min(560px,90vw);padding:13px 20px;background:#143763;color:white;border-radius:10px;box-shadow:0 6px 20px #1d3b6a22;z-index:5}#toast:empty, [hidden]{display:none!important}#repair{border-left:4px solid #db982d}hr{border:none;border-top:1px solid #e5edf4;margin:16px 0}.footnote{text-align:center;color:#69809b;font-size:13px;margin:15px}#from,#to{width:160px}
+@media(max-width:800px){.inner,main{padding-left:15px;padding-right:15px}.inner{height:auto;padding-block:14px}section{padding:18px}.indent{margin-left:0}.stats{grid-template-columns:1fr 1fr}.stats div{border:none;padding-left:0}.datebutton{padding:7px 12px}.action{flex-wrap:wrap}.brand{font-size:17px}}
 </style></head><body>
-<aside><div class="brand"><span class="mark">集</span>比赛资料助手</div>
-<small>任务中心</small>
-<button id="nav-home" data-tab="home" class="active">采集工作台</button><button data-tab="reports">运行报告</button><button data-tab="needs">委托明细</button>
-<small>首次使用</small>
-<button data-tab="setup" id="nav-setup">01　芝麻会话</button>
-<button data-tab="connect">02　飞书与 AI</button>
-<button data-tab="timer">03　定时与存储</button>
-<div class="fill"></div><small>本机运行 · Windows x64<br>北京时间　v1.0.0<br>退出程序请右击托盘图标</small></aside>
-<main><header><h1 id="heading">采集工作台</h1><div class="fill"></div><span id="phase" class="pill">正在连接本机</span></header>
-<div id="home" class="panel">
-<section class="lead" id="intro"><h2>先测试一个客户，再开启每天自动采集</h2><p>登录芝麻，标定列表和聊天区。先只读检测，再连接飞书和模型。首次启动不会上传任何资料。</p><button data-tab="setup">开始设置　→</button></section>
-<section><div class="bar"><h2 id="date">咨询日期</h2><div class="fill"></div><span id="next"></span></div>
-<div class="bar"><button class="primary" data-op="all">立即采集昨天</button><button data-op="pause">暂停</button><button data-op="resume">继续</button><button data-op="stop" class="warn">停止</button><button data-op="retry">重试失败日期</button><button data-op="refresh">更新统计表</button></div>
-<details><summary>指定日期补采</summary><p>补采历史日期须先标定起止日期控件，单次可选 31 天。</p><div class="bar"><input type="date" id="from">至<input type="date" id="to"><button id="range">开始补采</button></div></details><div class="hint" id="queue"></div></section>
-<div id="stats" class="stats"></div>
-<section id="previewCard" hidden><h2>单客测试结果</h2><pre id="preview"></pre></section>
-<section><div class="bar"><h2>实时日志</h2><div class="fill"></div><small>最新消息在最上方</small></div><div id="logs"></div></section>
-</div>
-<div id="setup" class="panel" hidden>
-<section><h2>打开专用客服窗口</h2><p>在常用浏览器进入芝麻私域助手的「会话质检 → 会话记录 → 按员工」，复制当前网址。请使用能重新打开该页的固定地址，避开一次性登录链接。</p>
-<label class="block">会话记录页网址<input id="url" type="url" placeholder="https://…"></label>
-<div class="grid"><label>已安装的浏览器<select id="browser"><option value="msedge">Microsoft Edge</option><option value="chrome">Google Chrome</option></select></label><label>每次切换等待毫秒数（450 至 12000）<input type="number" id="delay"></label></div>
-<div class="bar"><button data-op="open" class="primary">打开芝麻并登录</button><button data-op="close">关闭专用窗口</button></div></section>
-<section><h2>标定页面</h2><p>在专用窗口手动选中「昨天」和「客户」，打开一条较长的会话。回到本界面点每行的「选取」，在网页中按住 <b>Alt 键并单击</b> 对应位置。请选列表里的一整行，避开头像、按钮和员工人数。</p>
-<div id="points"></div><div class="strip">聊天区请选右侧消息列表内的空白处，不要选输入框。每次选择限时 90 秒。页面改版后可以重新标定。</div>
-<details><summary>更多定位设置、历史补采及附件域名</summary><div id="extra"></div>
-<div class="grid"><label>内嵌页面 iframe 的 CSS（可选）<input id="frame"></label><label>客户行 ID 属性名（可选）<input id="idAttr"></label><label>客户行内昵称 CSS（可选）<input id="name"></label><label>其他获授权的附件域名，逗号分隔<input id="allowedHosts"></label></div></details>
-<div class="bar"><button data-op="scan" class="primary">只读检测首位客户</button><button data-tab="connect">下一步　连接飞书与 AI</button></div>
-<p>只读检测会关闭标定窗口，以后台方式重新打开专用页面。只显示字数及附件数量，不会发送给模型或写表。标定窗口保持打开时定时任务会等待。</p></section></div>
-<div id="connect" class="panel" hidden><section><h2>飞书普通电子表格</h2><p>先将自建应用发布并授予表格读写权限，将表格授权给该应用。知识库节点还需可读。原件上传另需可写文件夹与云空间上传权限。</p>
-<div class="grid"><label class="full">电子表格或知识库中电子表格的网址<input id="feishuUrl" placeholder="https://…feishu.cn/sheets/… 或 /wiki/…"></label>
-<label>App ID<input id="appId" autocomplete="off"></label><label>App Secret<input type="password" autocomplete="new-password" id="appSecret"></label>
-<label class="full">已有主表的底部标签名（留空则使用「比赛资料总库」）<input id="mainSheet" placeholder="已有数据时请填写准确表名"></label></div>
-<details><summary>将标准字段对应到现有主表首行</summary><p>左边为标准字段，右边填写旧表中相同含义的列名。留空将按标准名称查找或追加。</p><div id="mapping" class="grid"></div></details>
-<label class="choice"><input type="checkbox" id="upload">上传模型匹配的原始附件到此飞书文件夹</label><label class="block">文件夹链接或 folder token<input id="folderToken"></label><div class="notice">原件可能含个人信息，开启前请确认处理授权及文件夹访问范围。两张统计表由程序管理，请勿在其中手填数据。</div>
-<div class="bar"><button data-op="probe">测试只读连接</button><button data-op="init" class="primary">创建或补齐四张表</button></div></section>
-<section><h2>AI 分析</h2><p>需要支持 JSON 输出的 Chat Completions 接口，或提供同类接口的本地模型。使用在线模型可能产生费用。请勿输入聊天网站的登录密码。</p>
-<div class="grid"><label class="full">API 基础地址<input id="aiUrl"></label><label>模型名称<input id="model" placeholder="服务商提供的准确模型名"></label><label>API Key（本地免密可空）<input id="apiKey" type="password" autocomplete="new-password"></label></div>
-<label class="choice"><input id="aiConsent" type="checkbox">允许将筛选并遮盖常见联系方式后的咨询文本和文档内容发送给所选模型</label>
-<label class="choice"><input id="sendImages" type="checkbox">允许向视觉模型发送图片和扫描件页面，图片中的个人信息可能保留</label>
-<details><summary>清除本机密钥</summary><label class="choice"><input id="clearKey" type="checkbox">清除 AI 密钥</label><label class="choice"><input id="clearSecret" type="checkbox">清除飞书密钥</label></details>
-<div class="bar"><button data-op="model">测试模型</button><button data-op="preview">首位客户分析预览</button><button data-op="single" class="primary">单客写入飞书</button></div><p>单客写入会重新读取昨天第一位客户，按匹配结果实际写入。请先检查预览和目标工作表。</p></section></div>
-<div id="timer" class="panel" hidden><section><h2>运行计划</h2>
-<label class="choice"><input type="checkbox" id="startup">登录 Windows 时自动在托盘启动</label><label class="choice"><input type="checkbox" id="auto">每天采集前一自然日的咨询，错过后自动补跑</label>
-<div class="grid"><label>每天开始时间（北京时间）<input type="time" id="time"></label><label>失败重试次数（0 至 5）<input type="number" id="retries"></label></div>
-<div class="notice">开启后如果今天已过计划时间，会尽快补跑。关机、休眠或未登录 Windows 时无法启动任务。恢复后优先处理遗漏日期。芝麻登录过期需要重新登录。</div></section>
-<section><h2>本机存储</h2><label class="choice"><input type="checkbox" id="keepFiles">按咨询日期归档匹配的比赛附件</label><div class="grid"><label class="full">本机归档文件夹<input id="archiveDir"></label><label>分析缓存、委托明细及断点保留天数<input id="days" type="number"></label></div>
-<p>归档原件、浏览器登录状态、统计去重索引和飞书记录不按此期限删除。建议使用仅本人能访问的文件夹。密钥采用当前 Windows 用户的系统加密。</p></section></div>
-<div id="reports" class="panel" hidden><section><h2>最近运行报告</h2><div class="scroll" id="reportTable"></div></section></div>
-<div id="needs" class="panel" hidden><section><h2>本机委托明细</h2><p>按资料编号关联比赛，显示最近 200 条。总库保留首条委托摘要，其他客户的需求单独保存在本机。</p><div id="needTable" class="scroll"></div></section></div>
-<div id="saveBar" class="bar" hidden><button id="save" class="primary">保存设置</button><small>登录、连接和测试前会自动保存当前配置</small></div><div id="toast" role="status"></div></main><script src="/ui.js"></script></body></html>
+<header><div class="inner row spread"><div class="brand"><span class="logo"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6a2 2 0 012-2h6l2 3h8a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2z"/><path d="m8 14 3 3 6-6"/></svg></span>比赛文件助手</div><div class="row"><button class="quiet" data-dialog="plan" id="scheduleText">每日定时</button><button class="quiet" id="nav-setup" data-dialog="options">设置</button></div></div></header>
+<main>
+<section>
+<div class="pad row spread"><div><h2><span class="num">1</span>打开芝麻会话记录</h2><p class="indent">在新窗口登录，进入「会话质检 → 会话记录 → 按员工」，点开任意一位客户。</p></div><button id="open" class="sub">打开芝麻</button></div>
+<div class="pad"><div class="row spread"><h2><span class="num">2</span>选择客户咨询日期</h2><div class="row"><button class="datebutton" data-date="today">今天</button><button class="datebutton sel" data-date="yesterday">昨天</button><button class="datebutton" data-date="custom">自选日期</button></div></div>
+<div class="indent row" id="dates" hidden><label>开始日期<input id="from" type="date"></label><label>结束日期<input id="to" type="date"></label></div>
+<p class="indent date" id="selectedDate"></p></div>
+<div style="padding-top:20px"><h2><span class="num">3</span>收集比赛文件</h2>
+<p class="indent">逐个查看员工和客户，往上翻聊天记录。只收比赛文件和通知截图，没有就跳过。</p>
+<div class="dest row spread"><div id="destination">保存在本机</div><button class="quiet" data-dialog="cloudPanel" id="setupCloud">连接飞书</button></div>
+<div class="action"><button class="primary" id="start">开始收集</button><button hidden id="pause">暂停</button><button hidden id="stop" class="danger">停止</button><button id="folder">打开文件夹</button></div></div>
+</section>
+<section id="repair" hidden><h2>帮助手认一下位置</h2><p>保持芝麻页面打开。点下方对应按钮，再去芝麻窗口单击该位置。按 Esc 可取消。</p><div class="row" id="repairBtns"></div><p id="correction" role="status"></p></section>
+<section><div class="row spread"><h2>收集进度</h2><span id="state">准备就绪</span></div>
+<div class="stats"><div>已看客户<b id="seen">0</b></div><div class="ok">新增比赛<b id="added">0</b></div><div>已登记或重复<b id="same">0</b></div><div>没有比赛文件<b id="nothing">0</b></div></div>
+<div id="info" role="status"></div><div id="error" hidden class="note"></div>
+<div class="row"><button hidden class="quiet" id="retry">重试未完成的日期</button><button hidden class="quiet" id="fix">重新识别三栏</button></div>
+<details><summary>查看详细记录</summary><pre id="logs"></pre><h3>最近运行</h3><pre id="history"></pre><button id="needs" class="quiet">查看本机委托摘要</button><pre id="needList"></pre></details></section>
+<div class="footnote">简易版 2.0　·　关闭工作台后，程序仍在电脑右下角的托盘运行。</div>
+</main>
+<dialog id="cloudPanel"><div class="row spread top"><h2>把比赛文件存到飞书</h2><button class="quiet" data-close>×</button></div>
+<p>首次连接填写一次。需要飞书自建应用有表格编辑权限和文件夹上传权限。未连接时只在本机保存。</p>
+<label>飞书电子表格链接<input id="feishuUrl" placeholder="普通电子表格，或知识库中的电子表格"></label>
+<label>存放原件的飞书文件夹链接<input id="folderToken" placeholder="请用仅授权人员可访问的文件夹"></label>
+<div class="row"><label class="fill">应用 ID（App ID）<input id="appId" autocomplete="off"></label><label class="fill">应用密钥（App Secret）<input id="appSecret" type="password" autocomplete="new-password"></label></div>
+<details><summary>已有比赛资料的旧表</summary><label>原工作表名称<input id="mainSheet" placeholder="默认使用比赛资料总库"></label><div id="mapping"></div></details>
+<div class="hint" style="margin-top:14px">连接时会创建或补齐四张工作表。之后只上传核实过的比赛原件和摘要，原件可能含个人信息。</div>
+<div class="row foot"><button id="bind" class="primary">连接并启用上传</button><button id="localOnly">只存本机</button></div><p class="result"></p></dialog>
+<dialog id="plan"><div class="row spread top"><h2>每天自动收集昨天的客户</h2><button class="quiet" data-close>×</button></div>
+<label class="check"><input type="checkbox" id="auto">开启每日任务</label><label>开始时间（北京时间）<input type="time" id="time"></label>
+<label class="check"><input type="checkbox" id="startup">登录 Windows 时自动启动</label><p>先手动收集一次，便于记住会话页面。电脑须处于开机、已登录且联网状态。错过任务后会在运行时补采，芝麻登录过期需重新登录。</p>
+<button id="savePlan" class="primary">保存定时</button><p class="result"></p></dialog>
+<dialog id="options"><div class="row spread top"><h2>设置</h2><button class="quiet" data-close>×</button></div>
+<label>浏览器<select id="browser"><option value="msedge">Microsoft Edge</option><option value="chrome">Google Chrome</option></select></label>
+<label>芝麻网址（通常不用填）<input type="url" id="url" placeholder="自动打开芝麻登录页，首次收集后记住会话页"></label>
+<label>本机保存位置<input id="archiveDir"></label>
+<details><summary>可选的在线 AI 分析</summary><p>默认在本机识别，不用密钥。若要自动分析复杂的几选几、客户委托等，可连接兼容 Chat Completions 的模型，可能产生费用。</p>
+<label class="check"><input type="checkbox" id="aiConsent">允许将相关材料文字、筛选后的咨询片段发送给所选模型</label>
+<label class="check"><input type="checkbox" id="sendImages">允许发送图片和扫描件页面，可能包含个人信息</label>
+<label>服务地址<input id="aiUrl"></label><label>模型名称<input id="model"></label><label>API Key<input type="password" id="apiKey" autocomplete="new-password"></label>
+<div class="row"><label class="check"><input type="checkbox" id="clearKey">清除旧密钥</label><button id="modelTest">测试模型</button></div></details>
+<details><summary>更多选项</summary>
+<label>页面切换等待毫秒数<input id="delay" type="number" min="450" max="12000"></label><label>重试次数<input id="retries" type="number" min="0" max="5"></label>
+<label>分析缓存、委托和断点保留天数<input type="number" id="days"></label><label>额外获授权的附件域名，多个用逗号隔开<input id="allowedHosts"></label>
+<div class="row foot"><button id="clearPoints">清除旧页面定位</button><button id="manualRepair">手动指认位置</button><button id="closeLogin">关闭登录窗口</button></div></details>
+<div class="row foot"><button id="save" class="primary">保存设置</button></div><p class="result"></p></dialog>
+<div id="toast" role="status"></div><script src="/ui.js"></script></body></html>

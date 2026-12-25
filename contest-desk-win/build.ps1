@@ -23,7 +23,38 @@ Copy-Item -Path server.js,layout.js,local.js,date-filter.js,engine.js,collector.
 Copy-Item node_modules "$app\node_modules" -Recurse
 Copy-Item README.md "$dest\使用说明.txt"
 $issues=@()
-foreach ($file in 'layout','date-filter','evidence','local','schedule','logic','browser','feishu','ai'){
+foreach ($file in 'layout','date-filter','evidence','local','integration','schedule','logic','browser','feishu','ai'){
   try {Check-Node "tests/$file.cjs"}catch{$issues+=$file}
 }
 if($issues.Count -gt 0){throw "Failed checks - $issues"}
+Remove-Item Env:CONTEST_TEST
+function Test-Desktop([string]$loc) {
+  $file=Join-Path $loc 'ContestDesk.exe'
+  $p=Start-Process -FilePath $file -ArgumentList '--test' -PassThru
+  if(!$p.WaitForExit(100000)){$p.Kill();throw 'Desktop test timed out'}
+  Get-Content "$env:LOCALAPPDATA\ContestDesk\startup.log" -Tail 28 -Encoding UTF8
+  if($p.ExitCode -ne 0){throw "Desktop check failed - $($p.ExitCode)"}
+}
+Test-Desktop $dest
+$zip=Join-Path $work "out\ContestDesk-Win64.zip"
+[IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $work dist),$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
+if((Get-Item $zip).Length -ge 100MB){throw 'Archive too large'}
+$clean=Join-Path $env:RUNNER_TEMP '解压 确认'
+[IO.Compression.ZipFile]::ExtractToDirectory($zip,$clean)
+Test-Desktop (Join-Path $clean ContestDesk)
+$portable=Join-Path $clean 'ContestDesk\ContestDesk.exe'
+$desk=Start-Process -FilePath $portable -ArgumentList '--auto' -PassThru
+try{
+ Start-Sleep -Seconds 5
+ if($desk.HasExited){throw 'Tray launcher exited early'}
+ $nodeChild=Get-CimInstance Win32_Process -Filter "ParentProcessId = $($desk.Id) AND Name='node.exe'"
+ if(!$nodeChild){throw 'Background service is missing'}
+ $port=(Get-NetTCPConnection -State Listen -OwningProcess $nodeChild.ProcessId | Where-Object LocalAddress -eq '127.0.0.1' | Select-Object -First 1).LocalPort
+ if(!$port){throw 'Background service not listening'}
+ $page=Invoke-WebRequest "http://127.0.0.1:$port/"
+ if($page.StatusCode -ne 200 -or !$page.Content.Contains('Contest') -and !$page.Content.Contains('ui.js')){throw 'Background dashboard not reachable'}
+ Write-Host 'PASS original tray startup and loopback interface without test flag'
+}finally{if(!$desk.HasExited){$desk.Kill()}}
+$sum=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+"$sum  ContestDesk-Win64.zip" | Set-Content out\SHA256SUMS.txt -Encoding ascii
+Write-Host "Portable ZIP verified $sum"

@@ -2,127 +2,144 @@
 const $=id=>document.getElementById(id)
 const key=location.hash.slice(1)||sessionStorage.getItem('desk')
 if(key){sessionStorage.setItem('desk',key);history.replaceState(null,'','/')}
-let cfg={},heads=[],timer,active='home',state={},choosing=false
-const base={staff:'员工列表中的一行',yesterday:'昨天',customers:'客户标签',rows:'客户列表中的一行',chat:'右侧聊天滚动区'}
-const extra={empty:'空客户列表提示',more:'查看更多历史消息',next:'客户列表下一页',dateOpen:'打开日期选择器',start:'开始日期输入框',end:'结束日期输入框',query:'查询按钮'}
-const pointKeys=[...Object.keys(base),...Object.keys(extra),'frame','name','idAttr']
-const metrics={seen:'已读会话',finished:'已处理',added:'新增比赛',updated:'补充更新',duplicate:'同场合并',skipped:'断点跳过',review:'待核实',failed:'失败'}
-function toast(text,bad=false,ms=5800){
- clearTimeout(timer);$('toast').textContent=text;$('toast').style.background=bad?'#973e2f':'#153451'
- timer=setTimeout(()=>$('toast').textContent='',ms)
+let state={},cfg={},headers=[],choice='yesterday',timer,working=false
+const options=['browser','url','archiveDir','aiConsent','sendImages','aiUrl','apiKey','model','clearKey','delay','allowedHosts','retries','days']
+const cloud=['feishuUrl','folderToken','appId','appSecret','mainSheet']
+const pickNames={staff:'左边员工行',customers:'“客户”标签',rows:'中间客户行',chat:'右边聊天区',yesterday:'昨天'}
+function message(s,err=false){
+ clearTimeout(timer)
+ const d=document.querySelector('dialog[open]')
+ const target=d?d.querySelector('.result'):$('toast')
+ target.textContent=s
+ if(d)target.style.color=err?'#9f442b':'#176342'
+ else{target.style.background=err?'#9e452e':'#163963';timer=setTimeout(()=>target.textContent='',err?13000:5000)}
 }
 async function api(op,args={}){
- const result=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Desk':key},body:JSON.stringify({op,...args})})
- const data=await result.json()
- if(!result.ok||data.error)throw Error(data.error||'本地连接中断')
+ const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Desk':key},body:JSON.stringify({op,...args})})
+ const data=await r.json()
+ if(!r.ok||data.error)throw Error(data.error||'本机服务中断')
  return data.value
 }
-function elem(tag,txt=''){let e=document.createElement(tag);e.textContent=txt;return e}
-function table(id,fields,records){
- const parent=$(id);parent.replaceChildren()
- if(!records?.length){parent.append(elem('p','还没有记录'));return}
- const t=elem('table'),tr=elem('tr')
- for(let v of Object.values(fields))tr.append(elem('th',v))
- t.append(tr)
- for(const row of records){const tr=elem('tr');for(const k in fields)tr.append(elem('td',String(row[k]??'')));t.append(tr)}
- parent.append(t)
-}
-function navigate(tab){
- active=tab
- for(const panel of document.querySelectorAll('.panel'))panel.hidden=panel.id!==tab
- for(const b of document.querySelectorAll('aside button')){b.classList.toggle('active',b.dataset.tab===tab);if(b.dataset.tab===tab)$('heading').textContent=b.textContent}
- $('saveBar').hidden=!['setup','connect','timer'].includes(tab)
- if(tab==='needs')api('needs').then(r=>table('needTable',{date:'咨询日',id:'资料编号',need:'客户实际委托',due:'交稿时间'},r)).catch(e=>toast(e.message,true))
- window.scrollTo(0,0)
-}
-function generatePoints(items,where){
- for(const [k,label] of Object.entries(items)){
-   const group=elem('div');group.className='picker'
-   const i=elem('input');i.id=k;i.placeholder='点击右侧按钮标定';i.autocomplete='off'
-   const b=elem('button','选取');b.dataset.point=k
-   group.append(elem('span',label),i,b);$(where).append(group)
+function fields(ids){return Object.fromEntries(ids.map(k=>[k,$(k).type==='checkbox'?$(k).checked:$(k).value.trim()]))}
+async function loadSettings(){
+ const ret=await api('settings')
+ cfg=ret.cfg;headers=ret.headers
+ for(const k of [...options,...cloud,'time','startup','auto']){
+    if($(k).type==='checkbox')$(k).checked=!!cfg[k]
+    else $(k).value=cfg[k]??''
+ }
+ $('appSecret').placeholder=cfg.hasSecret?'已保存，留空不变':'只填写在本机'
+ $('apiKey').placeholder=cfg.hasKey?'已保存，留空不变':'使用在线模型时填写'
+ $('mapping').replaceChildren()
+ for(const [i,h] of headers.entries()){
+  const l=document.createElement('label'),v=document.createElement('input')
+  v.id='col'+i;v.placeholder=h;v.value=cfg.mapping[h]||''
+  l.textContent=h;l.append(v);$('mapping').append(l)
  }
 }
-function display(c){
- cfg=c
- for(const [k,v] of Object.entries(c))if($(k)&&typeof v!=='object'){
-  if($(k).type==='checkbox')$(k).checked=v
-  else $(k).value=v
- }
- for(const k of pointKeys)$(k).value=c.selectors[k]||''
- for(const [j,h] of heads.entries())$('map'+j).value=c.mapping[h]||''
- $('apiKey').placeholder=c.hasKey?'已保存，留空保持不变':'填写模型服务密钥'
- $('appSecret').placeholder=c.hasSecret?'已保存，留空保持不变':'填写飞书应用密钥'
- $('apiKey').value=$('appSecret').value=''
- $('clearKey').checked=$('clearSecret').checked=false
- $('intro').hidden=!!(c.auto&&c.url)
-}
-async function save(){
- const data={selectors:{},mapping:{}}
- for(const k of [...Object.keys(cfg),'apiKey','appSecret','clearKey','clearSecret']){
-   if(!$(k)||['mapping','selectors'].includes(k))continue
-   data[k]=$(k).type==='checkbox'?$(k).checked:$(k).value
- }
- for(const k of pointKeys)if($(k).value.trim())data.selectors[k]=$(k).value.trim()
- for(const [i,h] of heads.entries())if($('map'+i).value.trim())data.mapping[h]=$('map'+i).value.trim()
- display(await api('save',{data}))
+function select(which){
+ choice=which
+ for(const b of document.querySelectorAll('[data-date]')){b.classList.toggle('sel',b.dataset.date===choice);b.setAttribute('aria-pressed',b.dataset.date===choice)}
+ $('dates').hidden=choice!=='custom'
+ if(which!=='custom')$('from').value=$('to').value=state[which]
+ const a=$('from').value,b=$('to').value
+ $('selectedDate').textContent=(a===b?a:a+' 至 '+b)+'　·　按咨询日选客户，可回看之前发的文件'
 }
 function draw(v){
+ const changed=v.today!==state.today
  state=v
  const r=v.run
- $('phase').textContent=r.paused?'已暂停':r.phase
- $('next').textContent=v.auto?'下次计划　'+v.next:v.next
- $('date').textContent=(r.date?'咨询日期　'+r.date:'昨日咨询　'+v.yesterday)
- $('queue').textContent=v.pending.length?'任务队列　'+v.pending.map(x=>x.date+(x.attempt?'（重试 '+x.attempt+'）':'')).join('、'):''
- $('logs').textContent=[...v.logs].reverse().join('\n')
- for(const k in metrics)$('metric'+k).textContent=r[k]
- $('previewCard').hidden=!v.preview
- if(v.preview){
-  $('preview').textContent=[v.preview.summary,...v.preview.warnings,...v.preview.records.map(o=>Object.entries(o).filter(([k])=>!['fileIndexes','correction'].includes(k)).map(([k,v])=>k+'　'+v).join('\n'))].join('\n\n')
- }
- table('reportTable',{stamp:'执行时间',date:'咨询日期',phase:'状态',seen:'读取',added:'新增',updated:'更新',duplicate:'合并',review:'待核实',failed:'失败'},v.reports)
+ if(changed){$('from').max=$('to').max=v.today;select(choice)}
+ $('scheduleText').textContent=v.auto?'每日 '+v.time:'每日定时'
+ $('destination').textContent=v.cloud?'已连接飞书 · 找到一份，上传一份':'仅存本机 · 连接飞书后才能上传'
+ $('setupCloud').textContent=v.cloud?'飞书设置':'连接飞书'
+ $('state').textContent=r.paused?'已暂停':r.phase
+ $('seen').textContent=r.seen;$('added').textContent=r.added;$('nothing').textContent=r.noFile
+ $('same').textContent=r.duplicate+r.skipped
+ $('start').hidden=$('open').disabled=r.active
+ $('pause').hidden=$('stop').hidden=!r.active
+ $('pause').textContent=r.paused?'继续':'暂停'
+ $('open').textContent=v.open&&!r.active?'回到芝麻':'打开芝麻'
+ $('start').textContent=v.cloud?'开始收集并上传':'开始收集到本机'
+ $('info').textContent=r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，未完成 '+r.failed+' 条'):(v.open?'登录后点开一个客户，再点“开始收集”。':'首次使用请先点“打开芝麻”。')
+ $('retry').hidden=r.active||!(r.failed||v.pending.length)
+ $('fix').hidden=r.active||!r.failed
+ $('logs').textContent=v.logs.slice().reverse().join('\n')
+ $('history').textContent=v.reports.slice(0,14).map(x=>x.stamp+'　咨询日 '+x.date+'　'+x.phase+'　已读 '+x.seen+'　新增 '+x.added+'　失败 '+x.failed).join('\n')||'暂无历史记录'
+ if(r.failed&&!r.active){
+  $('error').hidden=false
+  $('error').textContent=v.logs.slice().reverse().find(s=>/请|失败|未读取|无法|未上传|未确认|未能|不兼容|未授权/.test(s))||'部分记录没有读全，请查看详细记录。'
+ }else if(r.active)$('error').hidden=true
 }
-async function refresh(){draw(await api('status'))}
-async function runButton(button){
- if(button.dataset.tab)return navigate(button.dataset.tab)
- if(choosing)return toast('请先完成网页标定，或等待选取超时')
- button.disabled=true
+const refresh=async()=>draw(await api('status'))
+function repair(){
+ $('repair').hidden=false;$('repair').scrollIntoView({block:'center'})
+}
+async function go(b){
+ if(working&&!['stop','pause'].includes(b.id))return
+ if(b.dataset.dialog){
+  await loadSettings()
+  const d=$(b.dataset.dialog);d.querySelector('.result').textContent='';d.showModal();return
+ }
+ if(b.hasAttribute('data-close')){b.closest('dialog').close();return}
+ if(b.dataset.date){select(b.dataset.date);return}
+ b.disabled=true;working=true
  try{
-   if(button.id==='save'){await save();toast('设置已保存');return}
-   if(button.dataset.point){
-    const k=button.dataset.point
-    choosing=true;await save()
-    toast('切到专用窗口，按住 Alt 单击要选取的位置',false,90000)
-    $(k).value=await api('pick',{key:k});toast('已保存定位，可继续下一项');return
+  if(b.dataset.pick){
+    $('correction').textContent='在芝麻页面单击'+pickNames[b.dataset.pick]+'，按 Esc 可取消。'
+    await api('pick',{key:b.dataset.pick})
+    $('correction').textContent='已记住'+pickNames[b.dataset.pick]+'，可重新开始收集。';return
+  }
+  switch(b.id){
+   case 'open':$('error').hidden=true;message('正在打开芝麻，请稍候…');message(await api('open'));break
+   case 'start':{
+    const from=$('from').value,to=$('to').value
+    if(!from||!to||from>to||to>state.today||Date.parse(to)-Date.parse(from)>30*864e5)throw Error('请选择今天或更早的日期，每次最多 31 天')
+    $('error').hidden=true
+    message('正在识别员工、客户及聊天记录…')
+    const done=await api('all',{from,to});$('repair').hidden=true;message(done);break
    }
-   let op=button.dataset.op,params={}
-   if(button.id==='range'){
-     op='all';params.from=$('from').value;params.to=$('to').value
-     if(!params.from||!params.to)throw Error('请选择补采日期范围')
+   case 'pause':message(await api(state.run.paused?'resume':'pause'));break
+   case 'stop':if(confirm('停止本次任务？已收集的文件会保留。'))message(await api('stop'));break
+   case 'folder':message(await api('folder'));break
+   case 'retry':message(await api('retry'));break
+   case 'fix':case 'manualRepair':$('options').close();repair();break
+   case 'save':case 'modelTest':{
+     const data=fields(options)
+     if(data.url!==cfg.url)data.selectors={}
+     await api('save',{data})
+     if(b.id==='modelTest'){message(await api('model'));break}
+     $('options').close();message('设置已保存');break
    }
-   if(!op)return
-   if(op==='stop'&&!confirm('停止当前采集并清空待运行队列？已写入的记录会保留。'))return
-   if(op==='init'&&!confirm('将在指定飞书文件中新建缺少的工作表，并给首行补齐字段。继续吗？'))return
-   if(op==='single'&&!confirm('允许将首位客户匹配的比赛写入所选飞书表格吗？'))return
-   if(['setup','timer','connect'].includes(active)&&!['close'].includes(op))await save()
-   const result=await api(op,params)
-   if(['single','preview','scan','all','retry'].includes(op))navigate('home')
-   toast(result)
- }catch(e){toast(e.message,true,10000)}
- finally{choosing=false;button.disabled=false;refresh().catch(()=>{})}
+   case 'savePlan':await api('save',{data:fields(['auto','time','startup'])});$('plan').close();message('定时设置已保存');break
+   case 'bind':{
+    const data=fields(cloud)
+    data.mapping=Object.fromEntries(headers.map((h,i)=>[h,$('col'+i).value.trim()]).filter(x=>x[1]))
+    message('正在连接飞书和准备四张工作表…')
+    message(await api('bind',{data}));$('cloudPanel').close();message('飞书已连接，开始后只上传比赛文件');break
+   }
+   case 'localOnly':await api('save',{data:{cloud:false}});$('cloudPanel').close();message('已改为只保存在本机');break
+   case 'clearPoints':await api('save',{data:{selectors:{}}});message('已清除，下次会重新识别');break
+   case 'closeLogin':message(await api('close'));break
+   case 'needs':{
+     const arr=await api('needs')
+     $('needList').textContent=arr.map(o=>[o.date,o.id,o.need,o.due].join(' · ')).join('\n')||'暂无委托摘要';break
+   }
+  }
+ }catch(e){
+   message(e.message,true)
+   if(!document.querySelector('dialog[open]')){
+    $('error').hidden=false;$('error').textContent=e.message
+    if(/未识别到|无法定位|未找到员工|找不到员工/.test(e.message))repair()
+   }
+ }finally{b.disabled=false;working=false;refresh().catch(()=>{})}
 }
 async function boot(){
- generatePoints(base,'points');generatePoints(extra,'extra')
- for(const [k,v] of Object.entries(metrics)){let d=elem('div',v);d.className='tile';let n=elem('b','0');n.id='metric'+k;d.append(n);$('stats').append(d)}
- const {cfg:c,headers}=await api('settings')
- heads=headers
- for(const [i,h] of heads.entries()){
-   let l=elem('label',h),input=elem('input');input.id='map'+i;input.placeholder=h;l.append(input);$('mapping').append(l)
- }
- display(c);await refresh()
- $('from').max=$('to').max=state.yesterday
- $('from').value=$('to').value=state.yesterday
- document.addEventListener('click',e=>{const b=e.target.closest('button');if(b)runButton(b)})
- setInterval(()=>refresh().catch(()=>{$('phase').textContent='服务已停止，请重新双击程序'}),1800)
+ for(const [k,v] of Object.entries(pickNames)){const b=document.createElement('button');b.dataset.pick=k;b.textContent=v;$('repairBtns').append(b)}
+ await loadSettings();await refresh()
+ $('from').onchange=()=>{$('to').value=$('from').value;select('custom')}
+ $('to').onchange=()=>select('custom')
+ document.addEventListener('click',e=>{const b=e.target.closest('button');if(b)go(b).catch(e=>message(e.message,true))})
+ setInterval(()=>refresh().catch(()=>{$('state').textContent='程序已停止，请重新打开'}),1600)
 }
-boot().catch(e=>toast(e.message,true,60000))
+boot().catch(e=>message(e.message,true))
