@@ -19,11 +19,11 @@ if(Test-Path $nodeLicense){Copy-Item $nodeLicense "$app\NODE-LICENSE.txt"}else{
  $ver=node -v
  Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$ver/LICENSE" -OutFile "$app\NODE-LICENSE.txt"
 }
-Copy-Item -Path server.js,layout.js,local.js,date-filter.js,engine.js,collector.js,feishu.js,analyzer.js,index.html,ui.js,package.json,package-lock.json -Destination $app
+Copy-Item -Path server.js,layout.js,conversation.js,local.js,date-filter.js,engine.js,collector.js,feishu.js,analyzer.js,index.html,ui.js,package.json,package-lock.json -Destination $app
 Copy-Item node_modules "$app\node_modules" -Recurse
 Copy-Item README.md "$dest\使用说明.txt"
 $issues=@()
-foreach ($file in 'layout','date-filter','evidence','local','integration','schedule','logic','browser','feishu','ai'){
+foreach ($file in 'layout','date-filter','evidence','local','integration','schedule','logic','browser','feishu','ai','switch'){
   try {Check-Node "tests/$file.cjs"}catch{$issues+=$file}
 }
 if($issues.Count -gt 0){throw "Failed checks - $issues"}

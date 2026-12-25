@@ -56,19 +56,22 @@ function draw(v){
  $('state').textContent=r.paused?'已暂停':r.phase
  $('seen').textContent=r.seen;$('added').textContent=r.added;$('nothing').textContent=r.noFile
  $('same').textContent=r.duplicate+r.skipped
+ $('switchCheck').disabled=r.active
+ $('switchReport').hidden=!r.quick
+ $('switchReport').textContent=r.quick?(r.active?'只核对页面切换，不下载附件…':'试切换已确认 '+r.seen+' 位，未确认 '+r.unconfirmed+' 位。没有下载或上传文件。'+(r.failed?'请查看下方提示。':'点击蓝色按钮开始正式收集。')):''
  $('start').hidden=$('open').disabled=r.active
  $('pause').hidden=$('stop').hidden=!r.active
  $('pause').textContent=r.paused?'继续':'暂停'
  $('open').textContent=v.open&&!r.active?'回到芝麻':'打开芝麻'
  $('start').textContent=v.cloud?'开始收集并上传':'开始收集到本机'
  $('info').textContent=r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，未完成 '+r.failed+' 条'):(v.open?'登录后点开一个客户，再点“开始收集”。':'首次使用请先点“打开芝麻”。')
- $('retry').hidden=r.active||!(r.failed||v.pending.length)
+ $('retry').hidden=r.active||r.quick||!(r.failed||v.pending.length)
  $('fix').hidden=r.active||!r.failed
  $('logs').textContent=v.logs.slice().reverse().join('\n')
  $('history').textContent=v.reports.slice(0,14).map(x=>x.stamp+'　咨询日 '+x.date+'　'+x.phase+'　已读 '+x.seen+'　新增 '+x.added+'　失败 '+x.failed).join('\n')||'暂无历史记录'
  if(r.failed&&!r.active){
   $('error').hidden=false
-  $('error').textContent=v.logs.slice().reverse().find(s=>/请|失败|未读取|无法|未上传|未确认|未能|不兼容|未授权/.test(s))||'部分记录没有读全，请查看详细记录。'
+  $('error').textContent=r.lastError||'部分记录没有读全，请查看详细记录。'
  }else if(r.active)$('error').hidden=true
 }
 const refresh=async()=>draw(await api('status'))
@@ -91,6 +94,13 @@ async function go(b){
   }
   switch(b.id){
    case 'open':$('error').hidden=true;message('正在打开芝麻，请稍候…');message(await api('open'));break
+   case 'switchCheck':{
+    if(!state.open)throw Error('请先点击“打开芝麻”，点开一名有聊天的客户，再回来试切换')
+    const from=$('from').value
+    if(!from||from>state.today)throw Error('请先选好咨询日期')
+    $('error').hidden=true
+    message(await api('switchCheck',{from}));break
+   }
    case 'start':{
     const from=$('from').value,to=$('to').value
     if(!from||!to||from>to||to>state.today||Date.parse(to)-Date.parse(from)>30*864e5)throw Error('请选择今天或更早的日期，每次最多 31 天')

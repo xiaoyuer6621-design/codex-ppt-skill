@@ -140,7 +140,7 @@ function inspect(root, opt = {}) {
   if(!first || second&&first.score-second.score<2&&first.q!==second.q)return null
   return first
  }
- for(const k of ['staff','rows']){
+ if(!opt.panel)for(const k of ['staff','rows']){
   if(k==='staff'&&!headers.length)continue
   const list=[]
   for(const parent of elements){
@@ -158,20 +158,39 @@ function inspect(root, opt = {}) {
   const winner=best(list)
   if(winner)out[k]=winner.q
  }
+ // Some chat views have several nested panes, including a static panel
+ // and an inner scroll box that is replaced when the customer changes.
  const chats=[]
+ const bar=tools.filter(t=>media.test(txt(t))&&tools.some(u=>u!==t&&txt(u)!==txt(t)&&aligned(t,u,16)&&txt(u)==='消息'||u!==t&&txt(t)==='消息'&&aligned(t,u,16)))
  if(new Set(tools.map(txt)).size>=2)for(const el of elements){
-  if(!canScroll(el)||!visible(el)||el.querySelector('input[type=password],textarea,[contenteditable=true]')||tools.filter(t=>el.contains(t)&&/^(?:导出聊天|下载中心)$/.test(txt(t))).length>=2)continue
+  if(!visible(el)||el.matches('header,aside,nav,form,textarea,button,input,a,footer,table,img,svg'))continue
   const r=rect(el)
-  if(r.left<rightTab-24||r.top>=innerHeight||r.width<innerWidth*.18||r.height<135)continue
-  const above=tools.filter(t=>!el.contains(t)&&rect(t).left>=r.left-35&&rect(t).left<=r.right+30&&rect(t).top<=r.top+8)
-  if(above.length<2)continue
+  if(r.left<rightTab-24||r.top>=innerHeight-55||r.width<innerWidth*.18||r.height<112||r.bottom<130)continue
+  const above=(bar.length>=2?bar:tools).filter(t=>!el.contains(t)&&rect(t).left>=r.left-56&&rect(t).left<=r.right+12&&rect(t).top<=r.top+8)
+  if(above.length<2||el.querySelector('input[type=password],textarea,[contenteditable=true]'))continue
+  if(tools.filter(t=>el.contains(t)).length>=2)continue
+  const scrolls=canScroll(el)
+  const clipped=getComputedStyle(el).overflowY==='hidden'&&el.scrollHeight>el.clientHeight+2
+  const semantic=/(chat|msg|message|record|talk|scroll|conversation|history|dialogue)/i.test(el.className)
+  const content=(el.innerText||'').trim()
+  const times=(content.match(/\d{1,2}:\d\d/g)||[]).length
+  const mediaNode=Array.from(el.querySelectorAll('a[download],a[href],img')).some(x=>!x.closest('[class*="avatar" i],[class*="emoji" i]')&&(x.tagName!=='IMG'||rect(x).width>55))
+  if(!scrolls&&!clipped&&!(semantic&&(times||mediaNode)&&r.bottom<=innerHeight+8))continue
   const q=path(el)
   if(!q)continue
-  const score=(el.scrollHeight>el.clientHeight+1?4:0)+(/\d{1,2}:\d\d/.test(txt(el))?3:0)+
-   (/(chat|msg|message|record)/i.test(el.className)?3:0)+Math.min(4,above.length)+Math.min(4,r.height/150)
-  chats.push({q,score})
+  const score=(scrolls?4:0)+(scrolls&&el.scrollHeight>el.clientHeight+2?5:0)+(clipped?2:0)
+    +(times?10+Math.min(times,6):0)+(mediaNode?5:0)+(semantic?3:0)+Math.min(4,above.length)
+    +Math.min(4,r.height/140)+Math.min(4,r.width/200)
+    -Math.min(9,Math.max(0,r.top-Math.max(...above.map(t=>rect(t).bottom)))/25)
+    -(content||mediaNode?0:8)
+  chats.push({q,score,el})
  }
- const chat=best(chats)
+ // Prefer the real scrolling child to its outer wrapper if both show the same messages.
+ for(const parent of chats){
+  if(chats.some(c=>c!==parent&&parent.el.contains(c.el)&&rect(c.el).width>=rect(parent.el).width*.76
+    &&rect(c.el).height>=rect(parent.el).height*.65&&canScroll(c.el)&&c.el.scrollHeight>c.el.clientHeight+2))parent.score-=12
+ }
+ const chat=rank(chats)[0]
  if(chat)out.chat=chat.q
  return Object.fromEntries(Object.entries(out).filter(([,v])=>!!v))
 }
@@ -202,4 +221,5 @@ detect.pick=async(page,key,frame)=>{
  const area=frame?page.frameLocator(frame):page
  return area.locator('body').evaluate(inspect,{pick:key})
 }
+detect.panel=async root=>(await root.locator('body').evaluate(inspect,{panel:true},{timeout:1600})).chat
 module.exports=detect

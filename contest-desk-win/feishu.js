@@ -28,6 +28,9 @@ module.exports=class Feishu{
    }
    if(res.ok&&d?.code===0)return auth?d:d.data||{};
    if(i<2&&method==='GET'&&(res.status===429||res.status>=500||d?.code===99991400)){await sleep(1300*(i+1));continue}
+   const step=auth?'验证应用':path.startsWith('/wiki/')?'读取知识库表格':path.startsWith('/drive/')?'上传原件':path.endsWith('/sheets_batch_update')?'新建工作表':path.endsWith('/dimension_range')?'扩充工作表':method==='GET'?'读取工作表':'写入工作表'
+   if(d?.code===91403)fail('飞书 '+step+' 被拒绝（91403）。请检查应用对'+(path.startsWith('/drive/')?'原件文件夹':'目标表格')+'的编辑权限')
+   if(d?.code===99991672)fail('飞书 '+step+' 缺少应用接口权限（99991672），请检查已发布版本的权限')
    const hint=auth?'检查应用凭据':path.startsWith('/wiki/')?'检查知识库节点及应用阅读权限':path.startsWith('/drive/')?'检查云空间目录及应用上传权限':'检查应用已发布、表格协作权限和列类型';
    fail('飞书接口错误 '+(Number(d?.code)||res.status)+'，请'+hint);
   }

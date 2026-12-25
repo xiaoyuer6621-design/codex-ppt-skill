@@ -38,41 +38,12 @@ jobs:
             if ($LASTEXITCODE) {exit 1}
             if(Test-Path ./out/ContestDesk-Win64.zip){'ready=yes' >> $env:GITHUB_OUTPUT}
           }
-      - uses: actions/upload-artifact@v4
+      - name: Deliver tested Windows folder as a single archive
+        uses: actions/upload-artifact@v4
         if: steps.pack.outputs.ready == 'yes'
         with:
-          name: ContestDesk-Windows
-          path: contest-desk-win/out/*
-          compression-level: 0
-    outputs:
-      ready: ${{ steps.pack.outputs.ready }}
-  publish:
-    needs: build
-    if: needs.build.outputs.ready == 'yes'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: contest-desk-win64
-      - uses: actions/download-artifact@v4
-        with:
-          name: ContestDesk-Windows
-          path: contest-desk-win64
-      - name: Validate and publish only the tested portable package to the delivery branch
-        working-directory: contest-desk-win64
-        run: |
-          set -eu
-          sha256sum -c SHA256SUMS.txt
-          unzip -tq ContestDesk-Win64.zip
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f ContestDesk-Win64.zip SHA256SUMS.txt
-          git commit -m "Publish verified portable Windows package" || exit 1
-          git push origin HEAD:refs/heads/contest-desk-win-20261225
-          sha256sum ContestDesk-Win64.zip
-          revision=$(git rev-parse HEAD)
-          curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 --max-time 120 "https://raw.githubusercontent.com/xiaoyuer6621-design/codex-ppt-skill/$revision/contest-desk-win64/ContestDesk-Win64.zip" -o "$RUNNER_TEMP/download.zip"
-          cmp "$RUNNER_TEMP/download.zip" ContestDesk-Win64.zip
-          echo "PASS public download and byte comparison $revision"
+          name: ContestDesk-Windows-2.1
+          path: contest-desk-win/dist/ContestDesk/
+          compression-level: 6
+          include-hidden-files: true
+          if-no-files-found: error

@@ -73,7 +73,7 @@ function persist(p){
  db.set('settings',secret(JSON.stringify(c),true));cfg=c
  return mask(cfg)
 }
-const emptyStats=()=>({noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
+const emptyStats=()=>({lastError:'',unconfirmed:0,noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
 let run={active:false,phase:'等待任务',paused:false,stop:false,date:'',...emptyStats()},logs=[],preview=null,browser,lock=false,current=null
 function clean(m){
  let s=String(m?.message||m||'错误').split('\n')[0]
@@ -82,6 +82,7 @@ function clean(m){
  return s.replace(/https?:\/\/[^\s]+/gi,'[地址]').replace(/1[3-9]\d{9}/g,'[号码]').slice(0,180)
 }
 function log(v){logs.push(bj().slice(11)+'  '+clean(v));logs=logs.slice(-140)}
+function issue(v){run.lastError=clean(v);log(run.lastError)}
 function notify(v){log(v);console.log('NOTICE '+clean(v))}
 const gate=async()=>{while(run.paused&&!run.stop)await sleep(250);if(run.stop)fail('任务已手动停止')}
 async function close(){if(browser){await browser.close();browser=null}}
@@ -106,10 +107,11 @@ function saveReport(outcome){
 }
 const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|'+cfg.mainSheet+'|'+cfg.url.split('?')[0])+d
 async function execute(date,kind){
- const dry=kind==='scan'||kind==='preview',small=dry||kind==='single'
- run={active:true,paused:false,stop:false,date,phase:dry?'试读中':'正在查看会话',...emptyStats()}
+ const quick=kind==='switchCheck',dry=quick||kind==='scan'||kind==='preview',small=dry||kind==='single'
+ run={active:true,paused:false,stop:false,date,phase:quick?'试切换中':dry?'试读中':'正在查看会话',...emptyStats()}
  preview=null
  const c=config(),f=c.cloud?new Feishu(c,log):new LocalBook(c,db)
+ run.quick=quick
  const ai=c.aiConsent?new Analyzer(c,log):new LocalAnalyzer(c,log),engine=new Engine(c,db,f,log)
  const result=c.cloud?'飞书':'本机'
  let outcome='未完成',ok=false,initialized=false
@@ -117,8 +119,14 @@ async function execute(date,kind){
    if(!dry)verifyConfig(c)
    log('咨询日期 '+date+' · '+(dry?'只读':result))
    const b=session(),unique=new Set()
-   for await(const rec of b.scan(date,small?1:0)){
+   for await(const rec of b.scan(date,quick?3:small?1:0,quick)){
     await gate()
+    if(rec.unconfirmed){
+     run.unconfirmed++;run.failed++;issue(rec.reason)
+     run.phase=quick?'试切换中':'继续查看下一位'
+     continue
+    }
+    if(quick){run.seen++;run.finished++;continue}
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
     const doneKey='verified2|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
@@ -129,7 +137,7 @@ async function execute(date,kind){
     }
     if(!rec.files.length){
       const problems=rec.warnings.filter(x=>!/未找到客户ID/.test(x))
-      if(problems.length){log('第 '+run.seen+' 位客户，'+problems.join('、')+'。未上传');run.failed++}
+      if(problems.length){issue('第 '+run.seen+' 位客户，'+problems.join('、')+'。未上传');run.failed++}
       else{run.noFile++;run.finished++;log('第 '+run.seen+' 位客户没有附件，跳过')}
       continue
     }
@@ -163,26 +171,32 @@ async function execute(date,kind){
      }else{run.noFile++;log('没有核实到比赛通知或要求，已跳过，不写入任何表格')}
      const warnings=answer.warnings.filter(s=>!/未找到客户ID/.test(s)||verified.length)
      if(warnings.length)log('本机提示 · '+warnings.join('，'))
-     if(warnings.some(x=>/下载失败|无法解析|未确认|非链接|聊天内容为空|未授权域名|超时|解析未完成/.test(x))){run.failed++;log('个别附件未读完整，可重试')}
+     if(warnings.some(x=>/下载失败|无法解析|未确认|非链接|聊天内容为空|未授权域名|超时|解析未完成/.test(x))){run.failed++;issue('个别附件未读完整，可重试')}
      else {if(verified.length)engine.put(doneKey,true);run.finished++}
      run.phase='正在查看会话'
     }catch(e){
      if(run.stop)throw e
-     run.failed++;log('这一条没有完成。'+clean(e))
+     run.failed++;issue('这一条没有完成。'+clean(e))
      if(run.failed>=3&&!run.finished)fail('连续三条未处理成功，请检查连接和权限')
     }
    }
-   if(!run.seen&&small)fail('没有读到客户，请检查日期和登录状态')
+   if(!run.seen&&!run.failed&&small)fail('没有读到客户，请检查日期和登录状态')
    await gate()
-   ok=run.failed===0;outcome=ok?(small?'试读结束':'已完成'):'有未读完整的记录'
+   ok=run.failed===0;outcome=quick?(ok?'试切换结束':'部分切换未确认'):ok?(small?'试读结束':'已完成'):'部分未完成'
+   if(quick)log('试切换已核对 '+run.seen+' 位，未确认 '+run.unconfirmed+' 位，未下载或上传附件')
+   if(!ok&&run.unconfirmed&&run.failed===run.unconfirmed){
+     run.lastError='有 '+run.unconfirmed+' 位客户未确认切换，已跳过。'+run.lastError+'。请查看详细记录或重新识别三栏。'
+   }
    if(ok&&!small&&date<today())db.set(scheduledKey(date),true)
- }catch(e){outcome=run.stop?'已停止':'未完成';log(clean(e));if(!run.stop)run.failed++}
+  }catch(e){outcome=run.stop?'已停止':'未完成';if(!run.stop){run.failed++;issue(e)}else log('已手动停止')}
  finally{
    await terminate()
-   await close()
+   if(!quick||run.stop)await close()
+   else if(browser)browser.live=false
    run.phase=outcome;run.active=false;run.paused=false
    if(!dry)saveReport(outcome)
-   notify(date+' '+outcome+'，查看 '+run.seen+' 位客户，新增 '+run.added+' 场，跳过 '+(run.noFile+run.skipped)+' 条')
+   if(quick)log('本次为切换检查，收集需点蓝色开始按钮')
+   else notify(date+' '+outcome+'，查看 '+run.seen+' 位客户，新增 '+run.added+' 场，跳过 '+(run.noFile+run.skipped)+' 条')
  }
  return ok
 }
@@ -276,11 +290,11 @@ async function command(p){
     case 'probe':return await new Feishu(config(),log).probe()
     case 'init':await new Feishu(config(),log).init(headers);return '四张工作表及首行字段已准备好，原有其他工作表保留'
     case 'model':return await new Analyzer(config(),log).probe()
-    case 'scan':case 'preview':case 'single':
+    case 'switchCheck':case 'scan':case 'preview':case 'single':
       if(browser?.ctx)await identify()
       if(!cfg.url)fail('请先打开芝麻并登录')
       current=execute(isDate(p.from)&&p.from<=today()?p.from:offset(today(),-1),op).finally(()=>current=null)
-      return '已开始单客任务'
+      return op==='switchCheck'?'正在试切换前 3 位，不下载、不上传':'已开始单客任务'
     case 'refresh':{
        const eng=new Engine(config(),db,new Feishu(config(),log),log)
        await eng.init();await eng.refresh();return '已重新计算截止日期及咨询排名'
@@ -365,6 +379,13 @@ server.listen(0,'127.0.0.1',async()=>{
    await p.locator('#save').click();await p.waitForTimeout(300)
    await p.waitForFunction(()=>document.querySelector('#toast').textContent.includes('保存'),undefined,{timeout:7000})
    assert.equal((await api({op:'settings'})).value.cfg.url,'https://example.invalid/')
+   const shown=await p.evaluate(()=>{
+    const mock={...state,logs:['飞书接口错误 91403，请检查权限','聊天窗口没有切换'],run:{...state.run,failed:1,active:false,lastError:'第 2 位客户未确认切换'}}
+    draw(mock)
+    return document.getElementById('error').textContent
+   })
+   assert.match(shown,/未确认切换/);assert.doesNotMatch(shown,/91403/)
+   assert.ok(await p.locator('#switchCheck').isVisible())
    assert.deepEqual(err,[])
    await ctx.close()
    console.log('PASS desktop, encrypted settings, authenticated loopback, Edge UI, current date, history, cloud and save')

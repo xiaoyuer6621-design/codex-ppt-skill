@@ -1,6 +1,7 @@
 'use strict'
 const detect=require('./layout.js'),applyDate=require('./date-filter.js')
 const {chromium}=require('playwright-core')
+const {switchAndRead,rowIdentity}=require('./conversation.js')
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
 const fail=m=>{throw Error(m)}
 module.exports=class Collector{
@@ -83,11 +84,7 @@ module.exports=class Collector{
    for(let i=0;i<count;i++){
     const row=a.nth(i)
     if(!await row.isVisible())continue
-    const pair=await row.evaluate((e,s)=>{
-     let t=e.innerText.trim(),id=[s.idAttr,'data-customer-id','data-user-id','data-id','data-row-key'].filter(Boolean).map(k=>e.getAttribute(k)).find(Boolean)
-     const first=t.split(/\n/).find(l=>l&&!/^(\d{1,2}:\d\d|昨天|\d{4}-\d+-\d+)$/.test(l))||''
-     return [id||(s.name&&e.querySelector(s.name)?.innerText.trim())||first.replace(/\s+\d\d?:\d\d$/,''),!!id]
-    },k==='rows'?s:{})
+    const pair=await row.evaluate(rowIdentity,k==='rows'?s:{})
     if(!pair[0])fail('未识别客户或员工标识，请重新选取')
     const identity=pair[1]?pair[0]:pair[0]+'#'+(await row.innerText()).replace(/\s?\d{1,2}:\d\d/g,'')
     if(!seen.has(identity)){seen.add(identity);yield [row,...pair];stale=0}
@@ -98,7 +95,7 @@ module.exports=class Collector{
   }
   fail('列表过长，未确认翻页完成')
  }
- async *scan(date,limit=0){
+ async *scan(date,limit=0,preview=false){
   const c=this.c
   this.delay=Math.max(450,+c.delay||950)
   if(!this.live||!this.p||this.p.isClosed()){
@@ -118,7 +115,8 @@ module.exports=class Collector{
   if(!s.staff||!s.customers)fail('没有找到员工或客户列表，请先进入按员工的会话记录')
   await applyDate(this.root(),date,s,this.delay,this.gate)
   this.log('已选择 '+date+'，正在按员工查看客户')
-  let count=0,staffCount=0,previousChat=null,previousUser=null
+  let count=0,staffCount=0
+  const ctx={first:true,last:null,unresolved:false,preview}
   const snap=l=>l.allInnerTexts().then(a=>a.join('|'))
   for await(const [staff] of s.staff?this.list('staff'):[[null]]){
    if(staff){this.log('正在检查第 '+(++staffCount)+' 位员工');await this.hit(staff)}
@@ -132,7 +130,7 @@ module.exports=class Collector{
     Object.assign(s,detected)
    }
    if(!s.rows||!s.chat)fail('未能定位客户或聊天区，请在芝麻打开一个客户后再试')
-   const chat=this.loc('chat'),rows=this.loc('rows')
+   const rows=this.loc('rows')
    if(!await rows.first().isVisible())await pause(this.delay)
    const customers=s.customers?await this.loc('customers').innerText():''
    const total=customers.match(/客户\s*[(（]\s*(\d+)\s*[)）]/)
@@ -148,15 +146,17 @@ module.exports=class Collector{
     for await(const [row,id,strong] of this.list('rows')){
      await this.gate()
      i++;staffRead++
-     await this.hit(row)
-     await chat.waitFor()
-     if(await chat.evaluate(a=>a.matches('body,html')))fail('聊天区范围过大，请重新选取')
-     const fingerprint=()=>chat.evaluate(a=>[a.innerText,...[...a.querySelectorAll('a[href],img[src]')].map(t=>t.href||t.src)].join('|'))
-     if(previousUser!==id&&previousChat&&previousChat===await fingerprint()){await pause(1800);if(previousChat===await fingerprint())fail('聊天窗口没有切换，为防止串单已中断')}
-     const rec=await this.read(chat)
-     previousChat=await fingerprint();previousUser=id
-     if(!strong)rec.warnings.push('未找到客户ID，按昵称统计，可能重名')
-     yield {id,...rec}
+     ctx.index=staffRead
+     const {rec,error}=await switchAndRead(this,row,id,ctx)
+     ctx.first=false
+     ctx.unresolved=!!error
+     if(error){
+      yield {unconfirmed:true,reason:'员工 '+staffCount+' 的第 '+staffRead+' 位客户'+error+'，已跳过，未上传'}
+     }else{
+      if(!strong)rec.warnings.push('未找到客户ID，按昵称统计，可能重名')
+      if(preview)this.log('员工 '+staffCount+' 的第 '+staffRead+' 位客户已核对')
+      yield {id,...rec}
+     }
      if(++count===limit)return
      if(s.back)await this.hit(this.loc('back'))
     }
@@ -196,7 +196,7 @@ module.exports=class Collector{
   for(let step=0;step<180;step++){
    await this.gate()
    await snap('up')
-   await pause(Math.max(350,this.delay/2))
+   await pause(Math.min(800,Math.max(350,this.delay/2)))
    if(!this.s.more){const more=chat.getByText(/^(?:点击)?(?:查看更多消息|加载更多消息|查看历史消息|加载更早消息)$/).first();if(await more.isVisible())await this.hit(more)}
    if(this.s.more){
     let more=this.loc('more').first()
@@ -218,7 +218,7 @@ module.exports=class Collector{
    for(let [href,name,img]of a.links)links.set(href,{href,name,img})
    if(a.height-a.top<=a.view+2){
     if(++stable>=2)break
-    await pause(Math.max(400,this.delay/2))
+    await pause(Math.min(850,Math.max(400,this.delay/2)))
    }else{
     stable=0;await snap('down');await pause(200)
    }
