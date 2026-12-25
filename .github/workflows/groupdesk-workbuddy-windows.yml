@@ -1,0 +1,41 @@
+name: GroupDesk Windows package
+on:
+  push:
+    branches: [wecom-workbuddy-windows40]
+    paths:
+      - 'wecom-web/windows/Build.ps1'
+      - 'wecom-web/windows/Launcher.cs'
+permissions: {}
+jobs:
+  package:
+    if: github.repository == 'xiaoyuer6621-design/codex-ppt-skill' && github.ref == 'refs/heads/wecom-workbuddy-windows40'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            wecom-web/WorkBuddy-App.json
+            wecom-web/windows
+          sparse-checkout-cone-mode: false
+      - name: Build and test GroupDesk Web on Windows
+        shell: pwsh
+        run: ./wecom-web/windows/Build.ps1
+      - name: Publish only the verified executable and checksum on this download branch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'wecom-web/windows/GroupDesk-WorkBuddy.exe'
+          $sum = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content "$exe.sha256" -Raw).Trim().Split(' ')[0] -ne $sum) { throw 'Hash mismatch' }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --sparse -f -- $exe "$exe.sha256"
+          if ($LASTEXITCODE) { throw 'Could not stage output' }
+          git commit -m "Publish tested GroupDesk WorkBuddy Windows build"
+          if ($LASTEXITCODE) { throw 'Could not commit output' }
+          git push origin HEAD:refs/heads/wecom-workbuddy-windows40
+          if ($LASTEXITCODE) { throw 'Could not publish output' }
