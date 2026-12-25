@@ -3,39 +3,68 @@ on:
   push:
     branches: [wecom-workbuddy-windows40]
     paths:
-      - 'wecom-web/windows/Build.ps1'
-      - 'wecom-web/windows/Launcher.cs'
-permissions: {}
+      - 'wecom-web/windows/*.ps1'
+      - 'wecom-web/windows/*.cs'
+      - 'wecom-web/windows/*.cjs'
+      - '.github/workflows/groupdesk-workbuddy-windows.yml'
+permissions:
+  contents: read
 jobs:
   package:
     if: github.repository == 'xiaoyuer6621-design/codex-ppt-skill' && github.ref == 'refs/heads/wecom-workbuddy-windows40'
-    runs-on: windows-2022
-    timeout-minutes: 10
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: wecom-web
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          architecture: x64
+      - name: Build the single-file launcher and verify Windows startup
+        shell: pwsh
+        run: ./wecom-web/windows/Build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorkBuddy-Windows
+          path: |
+            wecom-web/windows/GroupDesk-WorkBuddy.exe
+            wecom-web/windows/GroupDesk-WorkBuddy.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
-          sparse-checkout: |
-            wecom-web/WorkBuddy-App.json
-            wecom-web/windows
-          sparse-checkout-cone-mode: false
-      - name: Build and test GroupDesk Web on Windows
-        shell: pwsh
-        run: ./wecom-web/windows/Build.ps1
-      - name: Publish only the verified executable and checksum on this download branch
-        shell: pwsh
+          sparse-checkout: wecom-web/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: WorkBuddy-Windows
+          path: wecom-web/windows
+      - name: Publish tested EXE on the dedicated branch and compare the public download
+        shell: bash
         run: |
-          $ErrorActionPreference = 'Stop'
-          $exe = 'wecom-web/windows/GroupDesk-WorkBuddy.exe'
-          $sum = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ((Get-Content "$exe.sha256" -Raw).Trim().Split(' ')[0] -ne $sum) { throw 'Hash mismatch' }
+          set -euo pipefail
+          cd wecom-web/windows
+          exe=GroupDesk-WorkBuddy.exe
+          sha256sum -c "$exe.sha256"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add --sparse -f -- $exe "$exe.sha256"
-          if ($LASTEXITCODE) { throw 'Could not stage output' }
-          git commit -m "Publish tested GroupDesk WorkBuddy Windows build"
-          if ($LASTEXITCODE) { throw 'Could not commit output' }
-          git push origin HEAD:refs/heads/wecom-workbuddy-windows40
-          if ($LASTEXITCODE) { throw 'Could not publish output' }
+          git -c core.autocrlf=false add --sparse --force -- "$exe" "$exe.sha256"
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish verified Windows WorkBuddy EXE and checksum"
+            git push origin HEAD:refs/heads/wecom-workbuddy-windows40
+          fi
+          sha=$(git rev-parse HEAD)
+          url="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$sha/wecom-web/windows/$exe"
+          curl --retry 5 --retry-all-errors --retry-delay 5 -fLsS "$url" -o "$RUNNER_TEMP/public.exe"
+          cmp "$exe" "$RUNNER_TEMP/public.exe"
+          sha256sum "$RUNNER_TEMP/public.exe"
+          echo "VERIFIED public download $url"
