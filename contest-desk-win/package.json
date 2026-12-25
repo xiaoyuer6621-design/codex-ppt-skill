@@ -1,6 +1,6 @@
 {
   "name": "contest-desk-windows",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "engines": {
     "node": ">=22.13"
@@ -9,6 +9,8 @@
     "playwright-core": "1.56.1",
     "yauzl": "3.4.0",
     "pdfjs-dist": "5.4.624",
-    "@napi-rs/canvas": "0.1.95"
+    "@napi-rs/canvas": "0.1.95",
+    "tesseract.js": "6.0.1",
+    "@tesseract.js-data/chi_sim": "1.0.0"
   }
 }

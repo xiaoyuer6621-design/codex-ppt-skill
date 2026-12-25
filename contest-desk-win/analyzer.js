@@ -324,3 +324,5 @@ class Analyzer {
   }
 }
 module.exports=Analyzer;
+
+Analyzer.readFile=readFile;
