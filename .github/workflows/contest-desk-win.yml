@@ -16,17 +16,59 @@ jobs:
         with:
           sparse-checkout: contest-desk-win
           persist-credentials: false
-      - name: Check Windows build environment
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          architecture: x64
+      - name: Verify Node runtime and install only program dependencies
+        working-directory: contest-desk-win
         shell: pwsh
         run: |
-          node --version
-          Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          if (Test-Path 'contest-desk-win/build.ps1') {
-            Set-Location contest-desk-win
+          node -v
+          npm install --ignore-scripts --no-fund --no-audit --include=optional
+          if ($LASTEXITCODE) {exit 1}
+          node -e "require('node:sqlite');require('playwright-core');require('yauzl');require('@napi-rs/canvas');import('pdfjs-dist/legacy/build/pdf.mjs')"
+      - name: Test and package for Windows x64
+        id: pack
+        working-directory: contest-desk-win
+        shell: pwsh
+        run: |
+          if(Test-Path ./build.ps1){
             ./build.ps1
+            if ($LASTEXITCODE) {exit 1}
+            if(Test-Path ./out/ContestDesk-Win64.zip){'ready=yes' >> $env:GITHUB_OUTPUT}
           }
       - uses: actions/upload-artifact@v4
-        if: hashFiles('contest-desk-win/out/*.zip') != ''
+        if: steps.pack.outputs.ready == 'yes'
         with:
           name: ContestDesk-Windows
-          path: contest-desk-win/out/*.zip
+          path: contest-desk-win/out/*
+          compression-level: 0
+    outputs:
+      ready: ${{ steps.pack.outputs.ready }}
+  publish:
+    needs: build
+    if: needs.build.outputs.ready == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: contest-desk-win64
+      - uses: actions/download-artifact@v4
+        with:
+          name: ContestDesk-Windows
+          path: contest-desk-win64
+      - name: Validate and publish only the tested portable package to the delivery branch
+        working-directory: contest-desk-win64
+        run: |
+          set -eu
+          sha256sum -c SHA256SUMS.txt
+          unzip -tq ContestDesk-Win64.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f ContestDesk-Win64.zip SHA256SUMS.txt
+          git commit -m "Publish verified portable Windows package" || exit 1
+          git push origin HEAD:refs/heads/contest-desk-win-20261225
+          sha256sum ContestDesk-Win64.zip
