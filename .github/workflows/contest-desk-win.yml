@@ -1,0 +1,32 @@
+name: Contest Desk Windows
+on:
+  push:
+    branches: [contest-desk-win-20261225]
+    paths:
+      - 'contest-desk-win/**'
+      - '.github/workflows/contest-desk-win.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: contest-desk-win
+          persist-credentials: false
+      - name: Check Windows build environment
+        shell: pwsh
+        run: |
+          node --version
+          Get-Item "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (Test-Path 'contest-desk-win/build.ps1') {
+            Set-Location contest-desk-win
+            ./build.ps1
+          }
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('contest-desk-win/out/*.zip') != ''
+        with:
+          name: ContestDesk-Windows
+          path: contest-desk-win/out/*.zip
