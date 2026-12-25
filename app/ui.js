@@ -1,0 +1,145 @@
+'use strict'
+const $=id=>document.getElementById(id)
+const key=location.hash.slice(1)||sessionStorage.getItem('desk')
+if(key){sessionStorage.setItem('desk',key);history.replaceState(null,'','/')}
+let state={},cfg={},headers=[],choice='yesterday',timer,working=false
+const options=['browser','url','archiveDir','aiConsent','sendImages','aiUrl','apiKey','model','clearKey','delay','allowedHosts','retries','days']
+const cloud=['feishuUrl','folderToken','appId','appSecret','mainSheet']
+const pickNames={staff:'左边员工行',customers:'“客户”标签',rows:'中间客户行',chat:'右边聊天区',yesterday:'昨天'}
+function message(s,err=false){
+ clearTimeout(timer)
+ const d=document.querySelector('dialog[open]')
+ const target=d?d.querySelector('.result'):$('toast')
+ target.textContent=s
+ if(d)target.style.color=err?'#9f442b':'#176342'
+ else{target.style.background=err?'#9e452e':'#163963';timer=setTimeout(()=>target.textContent='',err?13000:5000)}
+}
+async function api(op,args={}){
+ const r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Desk':key},body:JSON.stringify({op,...args})})
+ const data=await r.json()
+ if(!r.ok||data.error)throw Error(data.error||'本机服务中断')
+ return data.value
+}
+function fields(ids){return Object.fromEntries(ids.map(k=>[k,$(k).type==='checkbox'?$(k).checked:$(k).value.trim()]))}
+async function loadSettings(){
+ const ret=await api('settings')
+ cfg=ret.cfg;headers=ret.headers
+ for(const k of [...options,...cloud,'time','startup','auto']){
+    if($(k).type==='checkbox')$(k).checked=!!cfg[k]
+    else $(k).value=cfg[k]??''
+ }
+ $('appSecret').placeholder=cfg.hasSecret?'已保存，留空不变':'只填写在本机'
+ $('apiKey').placeholder=cfg.hasKey?'已保存，留空不变':'使用在线模型时填写'
+ $('mapping').replaceChildren()
+ for(const [i,h] of headers.entries()){
+  const l=document.createElement('label'),v=document.createElement('input')
+  v.id='col'+i;v.placeholder=h;v.value=cfg.mapping[h]||''
+  l.textContent=h;l.append(v);$('mapping').append(l)
+ }
+}
+function select(which){
+ choice=which
+ for(const b of document.querySelectorAll('[data-date]')){b.classList.toggle('sel',b.dataset.date===choice);b.setAttribute('aria-pressed',b.dataset.date===choice)}
+ $('dates').hidden=choice!=='custom'
+ if(which!=='custom')$('from').value=$('to').value=state[which]
+ const a=$('from').value,b=$('to').value
+ $('selectedDate').textContent=(a===b?a:a+' 至 '+b)+'　·　按咨询日选客户，可回看之前发的文件'
+}
+function draw(v){
+ const changed=v.today!==state.today
+ state=v
+ const r=v.run
+ if(changed){$('from').max=$('to').max=v.today;select(choice)}
+ $('scheduleText').textContent=v.auto?'每日 '+v.time:'每日定时'
+ $('destination').textContent=v.cloud?'已连接飞书 · 找到一份，上传一份':'仅存本机 · 连接飞书后才能上传'
+ $('setupCloud').textContent=v.cloud?'飞书设置':'连接飞书'
+ $('state').textContent=r.paused?'已暂停':r.phase
+ $('seen').textContent=r.seen;$('added').textContent=r.added;$('nothing').textContent=r.noFile
+ $('same').textContent=r.duplicate+r.skipped
+ $('start').hidden=$('open').disabled=r.active
+ $('pause').hidden=$('stop').hidden=!r.active
+ $('pause').textContent=r.paused?'继续':'暂停'
+ $('open').textContent=v.open&&!r.active?'回到芝麻':'打开芝麻'
+ $('start').textContent=v.cloud?'开始收集并上传':'开始收集到本机'
+ $('info').textContent=r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，未完成 '+r.failed+' 条'):(v.open?'登录后点开一个客户，再点“开始收集”。':'首次使用请先点“打开芝麻”。')
+ $('retry').hidden=r.active||!(r.failed||v.pending.length)
+ $('fix').hidden=r.active||!r.failed
+ $('logs').textContent=v.logs.slice().reverse().join('\n')
+ $('history').textContent=v.reports.slice(0,14).map(x=>x.stamp+'　咨询日 '+x.date+'　'+x.phase+'　已读 '+x.seen+'　新增 '+x.added+'　失败 '+x.failed).join('\n')||'暂无历史记录'
+ if(r.failed&&!r.active){
+  $('error').hidden=false
+  $('error').textContent=v.logs.slice().reverse().find(s=>/请|失败|未读取|无法|未上传|未确认|未能|不兼容|未授权/.test(s))||'部分记录没有读全，请查看详细记录。'
+ }else if(r.active)$('error').hidden=true
+}
+const refresh=async()=>draw(await api('status'))
+function repair(){
+ $('repair').hidden=false;$('repair').scrollIntoView({block:'center'})
+}
+async function go(b){
+ if(working&&!['stop','pause'].includes(b.id))return
+ if(b.dataset.dialog){
+  const d=$(b.dataset.dialog);d.querySelector('.result').textContent='';d.showModal();return
+ }
+ if(b.hasAttribute('data-close')){b.closest('dialog').close();await loadSettings();return}
+ if(b.dataset.date){select(b.dataset.date);return}
+ b.disabled=true;working=true
+ try{
+  if(b.dataset.pick){
+    $('correction').textContent='在芝麻页面单击'+pickNames[b.dataset.pick]+'，按 Esc 可取消。'
+    await api('pick',{key:b.dataset.pick})
+    $('correction').textContent='已记住'+pickNames[b.dataset.pick]+'，可重新开始收集。';return
+  }
+  switch(b.id){
+   case 'open':$('error').hidden=true;message('正在打开芝麻，请稍候…');message(await api('open'));break
+   case 'start':{
+    const from=$('from').value,to=$('to').value
+    if(!from||!to||from>to||to>state.today||Date.parse(to)-Date.parse(from)>30*864e5)throw Error('请选择今天或更早的日期，每次最多 31 天')
+    $('error').hidden=true
+    message('正在识别员工、客户及聊天记录…')
+    const done=await api('all',{from,to});$('repair').hidden=true;message(done);break
+   }
+   case 'pause':message(await api(state.run.paused?'resume':'pause'));break
+   case 'stop':if(confirm('停止本次任务？已收集的文件会保留。'))message(await api('stop'));break
+   case 'folder':message(await api('folder'));break
+   case 'retry':message(await api('retry'));break
+   case 'fix':case 'manualRepair':$('options').close();repair();break
+   case 'save':case 'modelTest':{
+     const data=fields(options)
+     if(data.url!==cfg.url)data.selectors={}
+     await api('save',{data})
+     if(b.id==='modelTest'){message(await api('model'));break}
+     $('options').close();message('设置已保存');break
+   }
+   case 'savePlan':await api('save',{data:fields(['auto','time','startup'])});$('plan').close();message('定时设置已保存');break
+   case 'bind':{
+    const data=fields(cloud)
+    data.mapping=Object.fromEntries(headers.map((h,i)=>[h,$('col'+i).value.trim()]).filter(x=>x[1]))
+    message('正在连接飞书和准备四张工作表…')
+    message(await api('bind',{data}));$('cloudPanel').close();message('飞书已连接，开始后只上传比赛文件');break
+   }
+   case 'localOnly':await api('save',{data:{cloud:false}});$('cloudPanel').close();message('已改为只保存在本机');break
+   case 'clearPoints':await api('save',{data:{selectors:{}}});message('已清除，下次会重新识别');break
+   case 'closeLogin':message(await api('close'));break
+   case 'needs':{
+     const arr=await api('needs')
+     $('needList').textContent=arr.map(o=>[o.date,o.id,o.need,o.due].join(' · ')).join('\n')||'暂无委托摘要';break
+   }
+  }
+ }catch(e){
+   message(e.message,true)
+   if(!document.querySelector('dialog[open]')){
+    $('error').hidden=false;$('error').textContent=e.message
+    if(/未识别到|无法定位|未找到员工|找不到员工/.test(e.message))repair()
+   }
+ }finally{b.disabled=false;working=false;if(!document.querySelector('dialog[open]')&&['save','savePlan','start','bind','localOnly','clearPoints'].includes(b.id))await loadSettings();refresh().catch(()=>{})}
+}
+async function boot(){
+ for(const [k,v] of Object.entries(pickNames)){const b=document.createElement('button');b.dataset.pick=k;b.textContent=v;$('repairBtns').append(b)}
+ await loadSettings();await refresh()
+ $('from').onchange=()=>{$('to').value=$('from').value;select('custom')}
+ $('to').onchange=()=>select('custom')
+ for(const d of document.querySelectorAll('dialog'))d.addEventListener('cancel',()=>loadSettings().catch(()=>{}))
+ document.addEventListener('click',e=>{const b=e.target.closest('button');if(b)go(b).catch(e=>message(e.message,true))})
+ setInterval(()=>refresh().catch(()=>{$('state').textContent='程序已停止，请重新打开'}),1600)
+}
+boot().catch(e=>message(e.message,true))

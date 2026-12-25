@@ -1,0 +1,299 @@
+'use strict'
+const detect=require('./layout.js'),applyDate=require('./date-filter.js')
+const {chromium}=require('playwright-core')
+const pause=ms=>new Promise(r=>setTimeout(r,ms))
+const fail=m=>{throw Error(m)}
+module.exports=class Collector{
+ constructor(c,log,gate){this.c=c;this.s=c.selectors||{};this.log=log;this.gate=gate}
+ async close(){if(this.ctx)await this.ctx.close().catch(()=>{});this.ctx=this.p=null}
+ async open(bg=false){
+  const c=this.c,u=new URL(c.url)
+  if((u.protocol!=='https:'&&!(u.protocol==='http:'&&u.hostname==='127.0.0.1'))||u.username||u.password)fail('请填写 HTTPS 会话记录网址')
+  if(!this.p||this.p.isClosed()){
+   await this.close()
+   this.ctx=await chromium.launchPersistentContext(c.profileDir,{channel:c.browser||'msedge',headless:bg,acceptDownloads:false,timezoneId:'Asia/Shanghai',viewport:{width:1700,height:960}})
+   this.ctx.setDefaultTimeout(9000)
+   this.p=this.ctx.pages()[0]||await this.ctx.newPage()
+  }
+  await this.p.goto(u.href,{waitUntil:'domcontentloaded',timeout:45000})
+ }
+ root(){return this.s.frame?this.p.frameLocator(this.s.frame):this.p}
+ loc(k){return this.root().locator(this.s[k]||({yesterday:'text="昨天"',customers:'text="客户"'})[k])}
+ async connect(soft=false){
+  if(!this.ctx)fail('请先打开芝麻，登录后进入会话记录')
+  const pages=this.ctx.pages().filter(x=>!x.isClosed()&&/^https?:/.test(x.url())).reverse()
+  let best=null
+  for(const p of pages){
+   let found={}
+   try{found=await detect(p)}catch{}
+   const n=['staff','customers','rows','chat','yesterday'].filter(k=>found[k]).length
+   if(!best||n>best.n)best={p,found,n}
+   if(n===5)break
+  }
+  if(!best)fail('请重新打开芝麻并进入会话记录')
+  const {p,found}=best
+  this.p=p
+  const u=new URL(p.url())
+  if(u.protocol!=='https:'&&u.hostname!=='127.0.0.1')fail('请从芝麻的正式会话页面登录')
+  if(u.username||u.password)fail('登录网址中不应包含凭据')
+  for(const k of [...u.searchParams.keys()])if(/code|token|ticket|password|secret|state|auth|session/i.test(k))u.searchParams.delete(k)
+  if(/code=|token=|ticket=|session=/i.test(u.hash))u.hash=''
+  const prev=this.c.url&&new URL(this.c.url).origin===u.origin?this.s:{}
+  const selectors={...prev,...found}
+  if(prev.frame!==found.frame&&found.frame)for(let k of ['staff','customers','rows','chat','yesterday'])if(!found[k])delete selectors[k]
+  for(let k of Object.keys(prev))if(prev['pin_'+k])selectors[k]=prev[k]
+  this.s=selectors
+  const missing=[]
+  const labels={staff:'左边员工',customers:'中间客户标签',rows:'中间客户',chat:'右边聊天记录'}
+  for(const k of Object.keys(labels)){
+    if(!selectors[k]){missing.push(labels[k]);continue}
+    try{
+     const list=this.loc(k)
+     if(!await list.first().isVisible()||['chat','customers'].includes(k)&&await list.count()!==1)missing.push(labels[k])
+    }catch{missing.push(labels[k])}
+  }
+  if(!soft&&missing.length)fail('请在芝麻点开一名有聊天的客户，再试一次。未识别到'+missing.join('、'))
+  return {selectors,url:u.href,missing}
+ }
+ async pick(key){
+  if(!this.p||this.p.isClosed())fail('请先打开芝麻')
+  await this.p.bringToFront()
+  return detect.pick(this.p,key,this.s.frame)
+ }
+ async hit(l){
+  await this.gate()
+  if(await l.evaluate(a=>!!a.closest('textarea,[contenteditable=true],input[type=password]')||/^(发送|清空|移除|删除|提交|撤回|转账|确认支付|解散)/.test(a.innerText.trim())))fail('点击目标异常，请重新选取')
+  await l.click()
+  await pause(this.delay)
+ }
+ async *list(k){
+  const a=this.loc(k),seen=new Set(),s=this.s
+  await a.first().waitFor()
+  const scroll=reset=>a.first().evaluate((e,r)=>{
+   let p=e.parentElement
+   while(p&&p!==document.body&&!(/auto|scroll/.test(getComputedStyle(p).overflowY)&&p.scrollHeight>p.clientHeight+1))p=p.parentElement
+   if(!p||p===document.body)return false
+   let y=p.scrollTop;p.scrollTop=r?0:y+Math.max(20,p.clientHeight*.8);return p.scrollTop!==y
+  },reset)
+  if(await scroll(true))await pause(this.delay)
+  let stale=0
+  for(let n=0;n<1200;n++){
+   await this.gate()
+   const count=await a.count()
+   for(let i=0;i<count;i++){
+    const row=a.nth(i)
+    if(!await row.isVisible())continue
+    const pair=await row.evaluate((e,s)=>{
+     let t=e.innerText.trim(),id=[s.idAttr,'data-customer-id','data-user-id','data-id','data-row-key'].filter(Boolean).map(k=>e.getAttribute(k)).find(Boolean)
+     const first=t.split(/\n/).find(l=>l&&!/^(\d{1,2}:\d\d|昨天|\d{4}-\d+-\d+)$/.test(l))||''
+     return [id||(s.name&&e.querySelector(s.name)?.innerText.trim())||first.replace(/\s+\d\d?:\d\d$/,''),!!id]
+    },k==='rows'?s:{})
+    if(!pair[0])fail('未识别客户或员工标识，请重新选取')
+    const identity=pair[1]?pair[0]:pair[0]+'#'+(await row.innerText()).replace(/\s?\d{1,2}:\d\d/g,'')
+    if(!seen.has(identity)){seen.add(identity);yield [row,...pair];stale=0}
+   }
+   if(await scroll(false))stale=0
+   else if(++stale>=2)return
+   await pause(this.delay)
+  }
+  fail('列表过长，未确认翻页完成')
+ }
+ async *scan(date,limit=0){
+  const c=this.c
+  this.delay=Math.max(450,+c.delay||950)
+  if(!this.live||!this.p||this.p.isClosed()){
+   await this.open(true)
+   await pause(this.delay)
+   if(new URL(this.p.url()).origin!==new URL(c.url).origin)fail('芝麻登录可能过期，请点“打开芝麻”重新登录')
+   if(this.c.simple){
+    let found
+    for(let i=0;i<5;i++){
+     found=await this.connect(true)
+     if(found.selectors.staff&&found.selectors.customers&&await this.loc('staff').first().isVisible().catch(()=>false))break
+     await pause(950)
+    }
+   }
+  }
+  const s=this.s
+  if(!s.staff||!s.customers)fail('没有找到员工或客户列表，请先进入按员工的会话记录')
+  await applyDate(this.root(),date,s,this.delay,this.gate)
+  this.log('已选择 '+date+'，正在按员工查看客户')
+  let count=0,staffCount=0,previousChat=null,previousUser=null
+  const snap=l=>l.allInnerTexts().then(a=>a.join('|'))
+  for await(const [staff] of s.staff?this.list('staff'):[[null]]){
+   if(staff){this.log('正在检查第 '+(++staffCount)+' 位员工');await this.hit(staff)}
+   const tab=this.loc('customers')
+   if(!/^客户(?:[(（]\d+[)）])?$/.test((await tab.innerText()).replace(/\s/g,'')))fail('未定位到“客户”栏，已停止，请打开按员工视图')
+   await this.hit(tab)
+   const shown=(await tab.innerText()).replace(/\s/g,'')
+   if(/^客户[(（]0[)）]$/.test(shown)){this.log('本员工在所选日期没有客户，跳过');continue}
+   if(!s.rows||!s.chat){
+    const detected=await detect(this.p)
+    Object.assign(s,detected)
+   }
+   if(!s.rows||!s.chat)fail('未能定位客户或聊天区，请在芝麻打开一个客户后再试')
+   const chat=this.loc('chat'),rows=this.loc('rows')
+   if(!await rows.first().isVisible())await pause(this.delay)
+   const customers=s.customers?await this.loc('customers').innerText():''
+   const total=customers.match(/客户\s*[(（]\s*(\d+)\s*[)）]/)
+   if(!await rows.first().isVisible()&&(total&&+total[1]===0||s.empty&&await this.loc('empty').first().isVisible())){
+     this.log('该员工在目标日期下无客户');continue
+   }
+   if(total)this.log('当前员工的客户标签显示 '+total[1]+' 人')
+   let staffRead=0
+   let prev='',page=0
+   for(;;){
+    if(++page>400)fail('超出分页上限')
+    let i=0
+    for await(const [row,id,strong] of this.list('rows')){
+     await this.gate()
+     i++;staffRead++
+     await this.hit(row)
+     await chat.waitFor()
+     if(await chat.evaluate(a=>a.matches('body,html')))fail('聊天区范围过大，请重新选取')
+     const fingerprint=()=>chat.evaluate(a=>[a.innerText,...[...a.querySelectorAll('a[href],img[src]')].map(t=>t.href||t.src)].join('|'))
+     if(previousUser!==id&&previousChat&&previousChat===await fingerprint()){await pause(1800);if(previousChat===await fingerprint())fail('聊天窗口没有切换，为防止串单已中断')}
+     const rec=await this.read(chat)
+     previousChat=await fingerprint();previousUser=id
+     if(!strong)rec.warnings.push('未找到客户ID，按昵称统计，可能重名')
+     yield {id,...rec}
+     if(++count===limit)return
+     if(s.back)await this.hit(this.loc('back'))
+    }
+    if(!i)fail('列表未识别到可用客户')
+    if(!s.next)break
+    let next=this.loc('next')
+    if(!await next.isVisible()||await next.evaluate(e=>!!e.closest('[disabled],[aria-disabled=true],.disabled,.is-disabled,.ant-pagination-disabled')))break
+    prev=await snap(rows);await this.hit(next)
+    if(prev===await snap(rows))fail('分页未生效')
+   }
+   if(total&&staffRead!==Number(total[1]))fail('客户标签显示 '+total[1]+' 人，实际读到 '+staffRead+' 行，请检查客户行、列表加载或下一页设置')
+  }
+ }
+ async read(chat){
+  const warnings=[],files=[],links=new Map(),chunks=[]
+  const snap=async(action='read')=>chat.evaluate((e,action)=>{
+    if(action==='up')e.scrollTop=0
+    if(action==='down')e.scrollTop+=Math.max(35,e.clientHeight*.75)
+    let links=[]
+    for(let el of e.querySelectorAll('a[href],img[src],img[data-src]')){
+      if(el.closest('[class*="avatar" i],[class*="emoji" i],[class*="face-icon" i],[aria-hidden=true]'))continue
+      const img=el.tagName==='IMG'
+      if(img&&el.getBoundingClientRect().width<58&&el.getBoundingClientRect().height<58)continue
+      if(img&&el.closest('a[href]')&&/\.(png|webp|jpe?g|gif|bmp)(?:\?|$)/i.test(el.closest('a[href]').href))continue
+      if(img&&el.naturalWidth&&Math.max(el.naturalWidth,el.naturalHeight)<90)continue
+      let href=img?(el.currentSrc||el.src||el.getAttribute('data-src')):el.href
+      if(!href||href.length>7000||/收款码|付款|转账|二维码|支付凭证|身份证|银行卡|发票|个人简历|报价单|avatar|qrcode/i.test([el.alt,el.title,el.download,el.innerText,href].join(' ')))continue
+      let u;try{u=new URL(href,location.href)}catch{continue}
+      let name=img?'':el.download||el.innerText.trim()
+      if(!img&&!el.download&&!/\.(docx?|xlsx?|pptx?|pdf|txt|png|jpe?g|webp|bmp|gif|zip|rtf)(?:[?#\s]|$)|下载|附件/i.test(name+' '+u.pathname))continue
+      links.push([u.href,name,img])
+    }
+    return {top:e.scrollTop,height:e.scrollHeight,view:e.clientHeight,lines:e.innerText.trim().split(/\r?\n/),links,blocked:e.querySelectorAll('a:not([href]),button').length>0&&/下载|\.pdf|\.doc|\.ppt|\.xlsx|\.zip/i.test(e.innerText)}
+  },action)
+  // Require the selected container itself to scroll. A short one-screen conversation is valid too.
+  let stable=0,prev=''
+  for(let step=0;step<180;step++){
+   await this.gate()
+   await snap('up')
+   await pause(Math.max(350,this.delay/2))
+   if(!this.s.more){const more=chat.getByText(/^(?:点击)?(?:查看更多消息|加载更多消息|查看历史消息|加载更早消息)$/).first();if(await more.isVisible())await this.hit(more)}
+   if(this.s.more){
+    let more=this.loc('more').first()
+    if(await more.isVisible()&&/^(点击)?(查看|加载|显示)?(更多|历史|更早)/.test((await more.innerText()).trim()))await this.hit(more)
+   }
+   let a=await snap(),sig=a.height+'|'+a.lines.slice(0,3).join(' ')
+   if(sig===prev&&a.top<=1){if(++stable>=2)break}else stable=0
+   prev=sig
+   if(step===179)warnings.push('未确认聊天开头，需复核')
+  }
+  stable=0
+  let blocked=false
+  for(let step=0;step<400;step++){
+   await this.gate()
+   let a=await snap()
+   blocked ||= a.blocked
+   let last=chunks.at(-1)||[],lines=a.lines
+   if(lines.join('\n')!==last.join('\n'))chunks.push(lines)
+   for(let [href,name,img]of a.links)links.set(href,{href,name,img})
+   if(a.height-a.top<=a.view+2){
+    if(++stable>=2)break
+    await pause(Math.max(400,this.delay/2))
+   }else{
+    stable=0;await snap('down');await pause(200)
+   }
+   if(step===399)warnings.push('聊天过长，需核实末尾')
+  }
+  let lines=[]
+  for(let chunk of chunks){
+   let n=Math.min(lines.length,chunk.length)
+   while(n&&!(lines[lines.length-n]===chunk[0]&&chunk.slice(0,n).every((x,i)=>x===lines[lines.length-n+i])))n--
+   lines.push(...chunk.slice(n))
+  }
+  let text=lines.join('\n').trim(),budget=36*1024*1024,attempts=0
+  if(blocked||![...links.values()].some(x=>!x.img)&&/\.(?:pdf|docx?|xlsx?|pptx?|zip)(?:[^\w]|$)/i.test(text))warnings.push('可能存在非链接附件，需手动核对')
+  const hostList=String(this.c.allowedHosts||'').toLowerCase().split(/[,，\s]+/).filter(Boolean)
+  const docOrigin=await chat.evaluate(e=>location.origin)
+  for(let {href,name,img} of [...links.values()].sort((a,b)=>Number(a.img)-Number(b.img))){
+   await this.gate()
+   if(++attempts>24||budget<=0){warnings.push('超过单次附件限额');break}
+   let url=new URL(href)
+   const visibleImage=async()=>{
+    if(!img)return false
+    try{
+      const nodes=chat.locator('img')
+      const index=await nodes.evaluateAll((nodes,href)=>nodes.findIndex(n=>(n.currentSrc||n.src||n.getAttribute('data-src'))===href&&n.complete&&n.naturalWidth>=80&&n.naturalHeight>=80),href)
+      if(index<0)return false
+      const node=nodes.nth(index)
+      const size=await node.boundingBox()
+      if(!size||size.width<60||size.height<60||size.width*size.height>8000000)return false
+      const buffer=await node.screenshot({type:'png',timeout:3500,animations:'disabled'})
+      if(buffer.length>budget)return false
+      if(files.some(x=>x.buffer.equals(buffer)))return true
+      files.push({name:'页面图片'+(files.length+1)+'.png',buffer})
+      budget-=buffer.length
+      warnings.push('个别图片仅取得页面显示版本，模糊处请核对')
+      return true
+    }catch{return false}
+   }
+   if(url.username||url.password||!(['https:','http:'].includes(url.protocol)&&(url.origin===docOrigin||url.origin===new URL(this.c.url).origin||url.protocol==='https:'&&hostList.includes(url.host)))){
+    if(!await visibleImage())warnings.push('附件来自未授权域名或使用特殊链接，需核实')
+    continue
+   }
+   try{
+    let cap=Math.min(budget,16*1024*1024)
+    const r=await chat.evaluate(async(e,{href,cap})=>{
+     const res=await fetch(href,{redirect:'error',credentials:'same-origin',signal:AbortSignal.timeout(18000)})
+     if(!res.ok||!res.body||Number(res.headers.get('content-length'))>cap)return null
+     const mime=(res.headers.get('content-type')||'').split(';')[0]
+     if(/html|json|javascript|xml$|svg/.test(mime)&&!mime.includes('officedocument'))return null
+     const reader=res.body.getReader(),bytes=new Uint8Array(cap)
+     let offset=0
+     for(;;){
+      let {done,value}=await reader.read()
+      if(done)break
+      if(value.length+offset>cap){await reader.cancel();return null}
+      bytes.set(value,offset);offset+=value.length
+     }
+     let raw=''
+     for(let i=0;i<offset;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,Math.min(i+16384,offset)))
+     return {body:btoa(raw),mime,dispo:res.headers.get('content-disposition')||''}
+    },{href,cap})
+    if(!r||!r.body)throw Error()
+    const buffer=Buffer.from(r.body,'base64')
+    if(/^\s*(?:<!doctype|<html|<script|<svg)/i.test(buffer.toString('utf8',0,240)))throw Error()
+    let fn=(r.dispo.match(/filename\*?\s*=\s*(?:UTF-8'')?["']?([^;"']+)/i)||[])[1]||name||url.pathname.split('/').pop()||''
+    try{fn=decodeURIComponent(fn)}catch{}
+    let ext=(fn+' '+url.pathname).match(/\.(docx?|pdf|pptx?|xlsx?|zip|txt|jpe?g|png|bmp|webp|gif|rtf)(?:[?#\s]|$)/i)?.[1]?.toLowerCase()
+    ext=ext||({'image/png':'png','image/jpeg':'jpg','image/webp':'webp','image/bmp':'bmp','application/pdf':'pdf','text/plain':'txt','application/zip':'zip'})[r.mime]
+    if(!ext)throw Error()
+    if(/收款码|付款|转账|二维码|支付凭证|身份证|银行卡|发票|个人简历|报价单|avatar|qrcode/i.test(fn))continue
+    if(files.some(f=>f.buffer.equals(buffer)))continue
+    budget-=buffer.length
+    files.push({name:'附件'+(files.length+1)+'.'+ext,buffer})
+   }catch{if(!await visibleImage())warnings.push('附件下载失败、跨域受限、格式不支持或超过16MB')}
+  }
+  if(!text&&!files.length)warnings.push('聊天内容为空，请检查授权和聊天选择器')
+  return {text,files,warnings:[...new Set(warnings)]}
+ }
+}
