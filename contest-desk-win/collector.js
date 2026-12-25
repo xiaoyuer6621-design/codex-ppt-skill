@@ -242,7 +242,7 @@ module.exports=class Collector{
      ctx.first=false
      ctx.unresolved=!!error
      if(error){
-      yield {unconfirmed:true,staff:staffCount,position:staffRead,reason:staffName+' · 第 '+staffRead+' 位客户'+error+'，已跳过，未上传'}
+      yield {unconfirmed:true,staff:staffCount,position:staffRead,reason:staffName+' · 第 '+staffRead+' 位客户 · '+error+'，已跳过，未上传'}
      }else{
       if(!strong)rec.warnings.push('未找到客户ID，按昵称统计，可能重名')
       if(preview)this.log(staffName+' · 第 '+staffRead+' 位客户已核对')

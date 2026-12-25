@@ -77,14 +77,14 @@ function inspect(root, opt = {}) {
  }
  if(opt.pick){
   const k=opt.pick
-  if(!['staff','rows','chat','yesterday','customers','more','empty','next','back','query','dateOpen'].includes(k))throw Error('不支持的选取项')
+  if(!['staff','rows','chat','timestamp','yesterday','customers','more','empty','next','back','query','dateOpen'].includes(k))throw Error('不支持的选取项')
   return new Promise((resolve,reject)=>{
    if(document.querySelector('[data-contest-picker]'))return reject(Error('请先完成上次选取或按 Esc'))
    const cover=document.createElement('div')
    cover.dataset.contestPicker='1'
    cover.style.cssText='position:fixed;inset:0;z-index:2147483647;cursor:crosshair;background:rgba(12,110,255,.035);pointer-events:auto'
    const hint=document.createElement('div')
-   hint.textContent='单击选取'+({staff:'员工行',rows:'客户行',chat:'聊天消息区',customers:'客户标签',yesterday:'昨天按钮'}[k]||'控件')+'，按 Esc 取消'
+   hint.textContent=k==='timestamp'?'请点右侧一条聊天消息旁的日期和时间（通常为红色），按 Esc 取消':'单击选取'+({staff:'员工行',rows:'客户行',chat:'聊天消息区',customers:'客户标签',yesterday:'昨天按钮'}[k]||'控件')+'，按 Esc 取消'
    hint.style.cssText='pointer-events:none;position:fixed;top:6px;left:50%;transform:translateX(-50%);background:#153c63;color:white;padding:9px 20px;border-radius:8px;font:14px sans-serif'
    cover.append(hint)
    document.documentElement.append(cover)
@@ -102,6 +102,32 @@ function inspect(root, opt = {}) {
     if(!hit||hit.closest('button[type=submit],a[download],textarea,[contenteditable=true],input[type=password]')||
      unsafe(hit.closest('button,a,[role=button]')||hit)&&k!=='chat')return finish()
     try{
+     if(k==='timestamp'){
+      // Consume the click on the cover; the web application's links never receive it.
+      const bad='nav,aside,form,button,a,textarea,input,select,[contenteditable=true],[role=dialog],[role=menu],.file-card,.quote,blockquote,.bubble,.msg-text,.message-text'
+      if(hit.closest(bad))return finish('','请点右侧消息旁边的日期和时间')
+      let stamp=false,alternate=null,normal=null
+      for(let x=hit;x&&x!==document.body;x=x.parentElement){
+       const b=rect(x)
+       if(!stamp){
+        const t=(x.innerText||'').normalize('NFKC')
+        if(b.height>92||t.length>170)break
+        if(/截止|交稿|提交时间|报价|导出聊天|下载中心/.test(t))break
+        if(!/\d{1,2}:\d{2}/.test(t))continue
+        stamp=true
+       }
+       if(b.left<innerWidth*.18||x.querySelector('input,textarea,[contenteditable=true]'))break
+       if(b.width<190||b.height<108||b.top<0||b.bottom>innerHeight+45)continue
+       if(x.matches('article,li,[role=listitem],[data-message-id],[data-msg-id],.message-item,.msg-item,.chat-item'))continue
+       const range=x.scrollHeight-x.clientHeight
+       if(canScroll(x)&&range>7)return finish(path(x))
+       if(canScroll(x)&&!normal)normal=x
+       if(!alternate&&b.width>innerWidth*.27&&b.height>innerHeight*.29)alternate=x
+      }
+      const area=normal||alternate
+      if(!stamp||!area)return finish('','未定位到消息列表，请点右侧消息旁边的日期和时间')
+      return finish(path(area))
+     }
      let found=[]
      for(let x=hit;x&&x!==document.body;x=x.parentElement){
       if(k==='staff'||k==='rows'){

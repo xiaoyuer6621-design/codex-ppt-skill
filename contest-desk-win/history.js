@@ -72,25 +72,45 @@ async function walk(b,initial,refresh,capture){
  const scope=b.scope?.date?{date:b.scope.date,today:b.scope.today}:null
  const inspectDay=scope?require('./day.js').inspectDay:null
  let chat=initial,historyPages=0,steps=0,upComplete=false
- // A manually marked panel can wrap a nested scrolling list. Restrict the
- // fallback to one unambiguous full-size descendant with message timestamps.
+ // A manually marked panel can wrap the real list. Even when the shell
+ // scrolls a few pixels (toolbar, padding), move the message viewport.
  const inner=async root=>{
   if(!scope||!root||!root.locator)return root
-  const index=await root.evaluate(el=>{
-   const cs=getComputedStyle(el)
-   if(/scroll|auto|overlay/.test(cs.overflowY)&&el.scrollHeight>el.clientHeight+2)return -1
+  const path=await root.evaluate(el=>{
    const area=el.getBoundingClientRect()
-   const list=[...el.querySelectorAll('*')],matches=[]
-   for(const [i,n] of list.entries()){
+   const scroll=n=>/scroll|auto|overlay/.test(getComputedStyle(n).overflowY)?n.scrollHeight-n.clientHeight:0
+   const outer=scroll(el),matches=[]
+   const row='[data-message-id],[data-msg-id],[data-msgid],[data-messageid],.msg-item,.message-item,.chat-item,.message-row,.msg-row,.incoming,.outgoing,.message-left,.message-right'
+   const ignore='input,textarea,[contenteditable=true],iframe,form,nav,video,dialog,[role=dialog],.modal,[hidden],[inert],[aria-hidden=true],.quote,blockquote,.file-card,[data-filename],.bubble,[class*="bubble" i],'+row
+   for(const n of el.querySelectorAll('*')){
     if(n.clientHeight<Math.max(90,area.height*.53)||n.clientWidth<area.width*.62||n.scrollHeight<=n.clientHeight+2)continue
-    if(n.matches('input,textarea,[contenteditable=true],iframe,form,nav,video')||n.closest('dialog,[role=dialog],.modal,[hidden]'))continue
-    if(!/scroll|auto|overlay/.test(getComputedStyle(n).overflowY)||!n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
-    if(!n.querySelector('[data-message-id],[data-msg-id],.msg-item,.message-item,.chat-item')&&!/\d{1,2}:\d\d/.test(n.innerText||''))continue
-    matches.push(i)
+    const skip=n.closest(ignore)
+    if(skip&&skip!==el&&el.contains(skip))continue
+    const distance=scroll(n)
+    if(distance<=2||n.checkVisibility&&!n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
+    const rect=n.getBoundingClientRect()
+    if(Math.min(area.bottom,rect.bottom)-Math.max(area.top,rect.top)<area.height*.4||
+       Math.min(area.right,rect.right)-Math.max(area.left,rect.left)<area.width*.5)continue
+    if(!n.querySelector(row+',time,[data-message-time],[data-msg-time]')&&!/\d{1,2}[:：]\d\d/.test(n.innerText||''))continue
+    // A scrolling preview inside a real conversation must never take over.
+    if(outer>Math.max(20,area.height*.10)&&distance<=outer)continue
+    matches.push({n,distance})
    }
-   return matches.length===1?matches[0]:-1
-  },undefined,{timeout:1000}).catch(()=>-1)
-  return index<0?root:root.locator('*').nth(index)
+   if(!matches.length)return ''
+   const chosen=matches.sort((a,b)=>b.distance-a.distance)[0].n
+   // Only follow a single nesting chain. Never prefer the longest of two
+   // conversations, or a preview in one message over its siblings.
+   if(matches.some(({n})=>!n.contains(chosen)&&!chosen.contains(n)))return ''
+   for(const m of el.querySelectorAll(row)){
+    if(!chosen.contains(m)&&!m.closest('[hidden],[inert],[aria-hidden=true]')&&m.getClientRects().length&&
+       (!m.checkVisibility||m.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))return ''
+   }
+   // An index into all descendants changes when a toolbar gains a child.
+   const parts=[]
+   for(let p=chosen;p!==el;p=p.parentElement)parts.unshift(':nth-child('+([...p.parentElement.children].indexOf(p)+1)+')')
+   return ':scope > '+parts.join(' > ')
+  },undefined,{timeout:1000}).catch(()=>'')
+  return path?root.locator(path):root
  }
  chat=await inner(initial)
  const waitTop=Math.round(Math.min(30,Math.max(5,Number(b.c?.historyWait)||8))*1000)
@@ -98,6 +118,22 @@ async function walk(b,initial,refresh,capture){
  const tag=b.label?b.label+' · ':''
  const log=m=>b.log(tag+m)
  const inspect=async action=>chat.evaluate(inspectHistory,action,{timeout:850}).catch(()=>null)
+ // Numbers and ISO dates only. Never copy a message, URL, filename, or
+ // customer name into diagnostics, even if a pane contains no timestamps.
+ let earliest='',latest='',stamps=0,clocks=0,maxTravel=0,upPixels=0
+ const rememberDay=(day,s)=>{
+  for(const date of [day.earliest,day.latest]){
+   if(!/^20\d\d-\d\d-\d\d$/.test(date))continue
+   if(!earliest||date<earliest)earliest=date
+   if(!latest||date>latest)latest=date
+  }
+  stamps=Math.max(stamps,Number(day.stampCount)||0)
+  clocks=Math.max(clocks,Number(day.clockOnlyCount)||0)
+  maxTravel=Math.max(maxTravel,Math.round(s.max)||0)
+ }
+ const dates=()=>earliest?'右栏显示 '+earliest+(latest!==earliest?' 至 '+latest:''):
+  stamps?'右栏有日期，但无法对应到具体消息':clocks?'右栏只有时分，没有对应日期':'右栏未读到消息时间'
+ const movement=()=>'最大可滚动 '+maxTravel+' 像素，已确认上翻 '+upPixels+' 像素'
  let generation=0
  const stable=async()=>{
   const start=Date.now()
@@ -127,7 +163,10 @@ async function walk(b,initial,refresh,capture){
        if(!scope)return now
        const day=await chat.evaluate(inspectDay,scope,{timeout:2600}).catch(()=>null)
        const check=day&&await inspect('')
-       if(check&&!check.busy&&check.sig===now.sig&&Math.abs(check.top-now.top)<2)return {...check,day}
+       if(check&&!check.busy&&check.sig===now.sig&&Math.abs(check.top-now.top)<2){
+        rememberDay(day,check)
+        return {...check,day}
+       }
       }
      }
      generation++;loadingSeen=true;prev='';sameSince=Date.now()
@@ -188,7 +227,7 @@ async function walk(b,initial,refresh,capture){
   if(d.visibleCount)return '，看到 '+scope.date+' 的消息'
   if(d.visibleBefore)return '，看到早于 '+scope.date+' 的消息'
   if(d.visibleAfter)return '，看到晚于 '+scope.date+' 的消息'
-  return '，这段暂未显示可核实的时间'
+  return '，'+dates()
  }
  // Use a real wheel in the right panel, with overlap for items at a page
  // edge. Only fall back to setting the scroll offset when the wheel stalled.
@@ -206,6 +245,7 @@ async function walk(b,initial,refresh,capture){
   const pixels=Math.round(sign*(next.top-before.top))
   if(next.max===before.max&&pixels>0){
    const counter=rising?++up:++down
+   if(rising)upPixels+=pixels
    log((rising?'右侧上翻':'向下核对')+'第 '+counter+' 次，移动 '+pixels+' 像素'+when(next.day))
   }else if(next.sig!==before.sig){
    log('聊天列表已更新，重新核对位置'+when(next.day))
@@ -223,7 +263,8 @@ async function walk(b,initial,refresh,capture){
    }
    if(!state.atBottom)historyFail('右侧聊天未能定位到最新消息，待重试')
   }
-  if(state.max<2)log('当前聊天不足一屏，正在核查是否还有更早消息'+when(state.day))
+  log(dates()+'，窗口高 '+Math.round(state.height)+' 像素，可滚动 '+Math.round(state.max)+' 像素')
+  if(state.max<2)log('当前聊天不足一屏，正在核查是否还有更早消息')
   else log('已到右侧聊天底部，准备逐段上翻'+when(state.day))
   // The title can change before the most recent messages are painted.
   if(!state.day.count&&(!state.day.latest||state.day.latest<scope.date)){
@@ -254,7 +295,7 @@ async function walk(b,initial,refresh,capture){
     state=await stable()
    }
    stalled=state.sig===previous.sig&&Math.abs(state.top-previous.top)<1?stalled+1:0
-   if(stalled>=3)historyFail('聊天区无法继续向上翻，待重试')
+   if(stalled>=3)historyFail('聊天区无法继续向上翻'+(scope?'，'+movement()+'，请点「定位聊天」':'，待重试'))
    lastPage='';continue
   }
   if(lastPage!==state.sig){
@@ -326,7 +367,11 @@ async function walk(b,initial,refresh,capture){
    await pause(520)
    const tail=await stable()
    if(tail.atBottom&&state.sig===tail.sig){
-    if(scope&&!readDay)historyFail('无法核实 '+scope.date+' 的聊天时间，未读取其他日期的资料，待重试')
+    if(scope&&!readDay){
+     log(dates()+'，'+movement()+'，未读取其他日期的资料')
+     const hint=earliest&&(scope.date<earliest||scope.date>latest)?'请核对所选日期或点「定位聊天」':'请点「定位聊天」并选右侧带时间的消息'
+     historyFail('无法核实 '+scope.date+' 的聊天时间，'+dates()+'，'+hint+'，未读取其他日期的资料')
+    }
     log(scope?'已核对 '+scope.date+' 的聊天 '+windows+' 段，实际上翻 '+up+' 次':'已核对到对话末尾，共查看 '+windows+' 段')
     return chat
    }

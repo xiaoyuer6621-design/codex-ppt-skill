@@ -4,6 +4,8 @@ function rightSide(row,oldPath){
  const rect=n=>n.getBoundingClientRect()
  const r=rect(row)
  const pinned=typeof oldPath==='object'&&oldPath?.pin
+ const timePin=typeof oldPath==='object'&&oldPath?.timePin
+ const preferTimed=typeof oldPath==='object'&&oldPath?.preferTimed
  if(typeof oldPath==='object')oldPath=oldPath?.key
  // A mounted but transparent previous conversation still has a bounding box.
  const visible=n=>{
@@ -72,6 +74,42 @@ function rightSide(row,oldPath){
  }
 
  const messagePart='[data-message-id],[data-msg-id],[data-msgid],[data-messageid],.msg-item,.message-item,.chat-item,.message-bubble,.msg-bubble,.file-card,.file-message,.bubble'
+ // Find the *painted* sender/time lines, independently of the previous CSS
+ // path. A generic wrapper can include a fixed header, download history and
+ // several cached conversations. Count evidence at its actual text position.
+ const stamps=new Map()
+ if(doc.createTreeWalker&&doc.createRange){
+  const skip='nav,header,footer,button,script,style,form,textarea,a,menu,[role=toolbar],[role=menu],[role=dialog],[aria-hidden=true],.file-card,.attachment,.quote,.avatar,.customer-list,.staff-list'
+  const full=/(?:^|\D)(?:(?:(?:20)?\d{2}[-./年])?\d{1,2}[-./月]\d{1,2}日?|今天|昨天|前天)\s*(?:上午|下午)?\s*\d{1,2}:\d{2}/
+  const clock=/\d{1,2}:\d{2}/
+  const tools=/导出聊天|下载中心|最新置顶|截止|报送|提交时间|更新时间|服务时间/
+  const walk=doc.createTreeWalker(doc.body,4)
+  const pos=doc.createRange()
+  const found=new Set()
+  function mark(el,txt){
+   if(found.has(el)||el.closest(skip)||!visible(el))return
+   if(txt)pos.selectNodeContents(txt)
+   const b=txt?pos.getBoundingClientRect():rect(el)
+   if(b.left<minLeft||b.right>width+24||b.width<1||b.height<1||b.bottom<=top||b.top>=height)return
+   const t=doc.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2)
+   if(!t||!(el.contains(t)||t.contains(el)))return
+   found.add(el)
+   for(let p=el;p&&p!==doc.body&&!p.contains(row);p=p.parentElement)stamps.set(p,(stamps.get(p)||0)+1)
+  }
+  for(let t;(t=walk.nextNode());){
+   if(t.length>200)continue
+   const s=t.data.normalize('NFKC').trim(),el=t.parentElement
+   if(!el||!clock.test(s)||tools.test(s))continue
+   if(full.test(s)){mark(el,t);continue}
+   if(s.length>24)continue
+   const line=el.parentElement?.textContent||''
+   if(line.length<=150&&!tools.test(line)&&full.test(line))mark(el,t)
+  }
+  for(const el of doc.querySelectorAll('time[datetime],[data-send-time],[data-message-time],[data-msg-time],[data-timestamp]')){
+   const raw=el.getAttribute('datetime')||el.dataset?.sendTime||el.dataset?.messageTime||el.dataset?.msgTime||el.dataset?.timestamp||''
+   if((/^\d{10}(?:\d{3})?$/.test(raw)||full.test(raw.replace('T',' ')))&&!tools.test((el.textContent||'').slice(0,120)))mark(el)
+  }
+ }
  const check=n=>{
    if(!n||checked.has(n)||!visible(n))return
    checked.add(n)
@@ -97,7 +135,9 @@ function rightSide(row,oldPath){
    if(!scroll&&!clipped&&n!==old&&!times&&!pics&&!msg)return
    if(q.height<95&&!times&&!msg&&!pics&&n!==old)return
    if(!front&&!times&&!pics&&!msg)return
-   const score=(front?9+front*1.7:-6)+(q.left>=cut?5:0)+(q.right>width*.78?3:0)+(n===old?(pinned&&(times||pics||msg)?22:1):0)+(scroll?5:0)+((scroll||clipped)&&overflow?6:0)+(semantic?2:0)+
+   const timed=stamps.get(n)||0
+   const controls=/(?:导出聊天|下载中心|切换最新置顶)/.test(body.slice(0,180))
+   const score=(timed?26+Math.min(timed,6):0)-(controls?13:0)+(front?9+front*1.7:-6)+(q.left>=cut?5:0)+(q.right>width*.78?3:0)+(n===old?(pinned&&!preferTimed&&(times||pics||msg)?22:1):0)+(scroll?5:0)+((scroll||clipped)&&overflow?6:0)+(semantic?2:0)+
      (times?12+Math.min(5,times):0)+(pics?7:0)+(msg?6:0)+Math.min(q.height/100,5)+Math.min(q.width/140,5)
      -Math.min(9,Math.max(0,q.top-top-46)/24)
    const inMessage=!!n.closest(messagePart)
@@ -105,9 +145,10 @@ function rightSide(row,oldPath){
    // chat itself. Only the viewport with real vertical range can reveal history.
    const movable=!inMessage&&q.height>=Math.min(120,(height-top)*.25)&&q.width>=Math.min(230,(width-cut)*.42)&&
     (scroll||clipped)&&(range>2||Math.abs(n.scrollTop)>1)
-   items.push({n,q,score,front,times,inMessage,movable,native:scroll,hasMessages:!!(times||pics||msg),hasScroll:scroll||clipped})
+   items.push({n,q,score,front,times,timed,inMessage,movable,native:scroll,hasMessages:!!(timed||times||pics||msg),hasScroll:scroll||clipped})
  }
  check(old)
+ for(const n of stamps.keys())check(n)
  // Visible points work even on pages without namespaced CSS classes.
  for(const fx of [.16,.47,.81])for(const fy of [.15,.43,.76,.92]){
   const x=Math.floor(cut+(width-cut)*fx),y=Math.floor(top+(height-top)*fy)
@@ -117,7 +158,7 @@ function rightSide(row,oldPath){
   if(!checked.has(n)&&rect(n).left>=minLeft&&rect(n).width>140)check(n)
  }
  const messages=items.filter(a=>a.hasMessages)
- const group=messages.length?messages:items
+ const group=preferTimed?messages.filter(a=>a.timed):messages.length?messages:items
  const containers=group.filter(p=>!p.inMessage)
  const reliable=containers.length?containers:group
  for(const p of reliable){
@@ -130,14 +171,16 @@ function rightSide(row,oldPath){
   for(const a of reliable){
    if(a===p||!a.movable)continue
    if(a.n.contains(p.n)){
-    if(!p.movable||p.q.width<a.q.width*.56||p.q.height<a.q.height*.32||p.times*2+1<a.times){p.score-=52;break}
+    if(!p.movable||p.q.width<a.q.width*.56||p.q.height<a.q.height*.32||(p.timed&&a.timed?p.timed*2+1<a.timed:p.times*2+1<a.times)){p.score-=52;break}
    }else if(p.n.contains(a.n)){
-    if(a.q.width<p.q.width*.56||a.q.height<p.q.height*.32||a.times*2+1<p.times)continue
+    if(a.q.width<p.q.width*.56||a.q.height<p.q.height*.32||(p.timed&&a.timed?a.timed*2+1<p.timed:a.times*2+1<p.times))continue
     if(a.native||!p.movable){p.score-=52;break}
    }
   }
   if(!p.movable&&reliable.some(a=>a!==p&&p.n.contains(a.n)&&a.hasScroll&&a.q.width>=p.q.width*.70&&a.q.height>p.q.height*.62))p.score-=17
  }
+ const anchored=timePin&&preferTimed&&reliable.find(p=>p.n===old&&p.front&&p.timed&&!p.inMessage&&!reliable.some(c=>p.n.contains(c.n)&&p.n!==c.n&&c.movable&&c.timed>=p.timed))
+ if(anchored)return path(anchored.n)
  const target=reliable.sort((a,b)=>b.score-a.score)[0]?.n
  return target?path(target):''
 }

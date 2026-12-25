@@ -9,7 +9,7 @@ using System.Security.Cryptography;
 using System.Reflection;
 [assembly: AssemblyTitle("比赛文件智能采集助手")]
 [assembly: AssemblyProduct("ContestDesk")]
-[assembly: AssemblyVersion("2.2.4.0")]
+[assembly: AssemblyVersion("2.2.5.0")]
 class Desk : ApplicationContext {
  static string home = Path.GetDirectoryName(Application.ExecutablePath);
  static string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ContestDesk");

@@ -1,6 +1,7 @@
 'use strict'
 // Use only the visible conversation page. Never infer ownership from a changed highlight alone.
 const {rightSide,describeRow}=require('./panel.js')
+const {inspectDay}=require('./day.js')
 const pause=ms=>new Promise(done=>setTimeout(done,ms))
 const ttl={timeout:1600}
 function rowIdentity(e,s){
@@ -136,22 +137,27 @@ function observe(el,row){
  // Respect explicit accessibility state and never use a highlight to overrule a mismatched name.
  const elsewhere=row.otherExplicit||row.other&&!sameId&&(!matched||duplicates.length>0)
  const conflict=wrongId||ambiguous||!!(label&&row.item.key&&!matched&&!sameId)||elsewhere
- const text=(el.innerText||'').replace(/\r/g,'').split('\n').filter(s=>!/^(?:导出聊天|下载中心|切换最新置顶|加载更多消息|查看更多消息|加载更早消息|查看历史消息|消息|文件|图片|语音|视频|音视频通话|更多)$/.test(s.trim())).join('\n').trim()
+ const text=(el.innerText||'').replace(/\r/g,'').split('\n').filter(s=>!/^(?:(?:导出聊天|下载中心|切换最新置顶|消息|文件|图片|语音|视频|音视频通话|更多)\s*)+$/.test(s.trim())&&!/^(?:导出聊天|下载中心|切换最新置顶|加载更多消息|查看更多消息|加载更早消息|查看历史消息|消息|文件|图片|语音|视频|音视频通话|更多)$/.test(s.trim())).join('\n').trim()
  const excluded=n=>{
   const parent=n.closest('[aria-hidden=true],[inert]')
   return parent&&parent!==el&&el.contains(parent)
  }
- const media=[...el.querySelectorAll('img[src],img[data-src],img[data-original],a[href],video[src]')].filter(n=>shown(n)&&!excluded(n)&&!n.closest('[class*="avatar" i],[class*="emoji" i]')&&(n.tagName!=='IMG'||n.width>52||n.height>52))
- // Some media URLs share a pathname. Compare resource IDs, never transient URL signatures.
- const files=media.map(n=>{
-  const raw=n.currentSrc||n.src||n.href||n.getAttribute('data-src')||n.getAttribute('data-original')||''
-  let identity=raw.split(/[?#]/)[0]
+ const media=[...el.querySelectorAll('img[src],img[data-src],img[data-original],a[href],video[src],canvas,[style*="url("],[data-filename],[data-file-name],[data-file-id]')].filter(n=>shown(n)&&!excluded(n)&&!n.closest('[class*="avatar" i],[class*="emoji" i],[class*="watermark" i],nav,button,[role=toolbar]')&&
+  (n.matches('a,[data-filename],[data-file-name],[data-file-id]')||n.getBoundingClientRect().width>52||n.getBoundingClientRect().height>52))
+ // Do not use query signatures or rotating download tokens as message identity.
+ function resource(raw){
+  let id=raw.split(/[?#]/)[0]
   if(raw.includes('?'))try{
    for(const [k,v] of new URL(raw,el.ownerDocument.baseURI).searchParams){
-    if(/^(?:id|media_?id|file_?id|image_?id|msg_?id|file_?key|obj_?key|file_?path|media_?key|uuid|md5)$/i.test(k))identity+='|'+k+'='+v
+    if(/^(?:id|media_?id|file_?id|image_?id|msg_?id|file_?key|obj_?key|file_?path|media_?key|uuid|md5)$/i.test(k))id+='|'+k+'='+v
    }
   }catch{}
-  return identity
+  return id
+ }
+ const files=media.map(n=>{
+  const bg=(n.style?.backgroundImage||'').match(/url\(["']?([^'")]+)/)?.[1]
+  const src=n.getAttribute('data-original')||n.getAttribute('data-src')||n.currentSrc||n.src||n.href||bg||''
+  return [resource(String(src)),n.getAttribute('data-file-id'),n.getAttribute('data-filename')||n.getAttribute('data-file-name')]
  })
  // If a transparent watermark or clipped row prevents a hit-test, require
  // a matching heading or explicit customer ID, never trust a highlight alone.
@@ -159,15 +165,22 @@ function observe(el,row){
  const busy=el.matches('[aria-busy=true]')||[...el.querySelectorAll('[aria-busy=true],.ant-spin-spinning,.el-loading-mask,.loading-mask')].some(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden')
  const ready=!busy&&!!(files.length||text&&!/^(?:加载中|正在加载|请稍候|消息|导出聊天|下载中心|请选择客户|请选择会话)[\.…。 ]*$/.test(text))
  const replaced=false
+ // A timestamp attached to a message may be in a data attribute, not innerText.
+ // Only use stable message metadata. A changed toolbar, viewport or CSS state cannot certify a switch.
+ const markers=[...el.querySelectorAll('[data-message-time],[data-msg-time],[data-send-time],time[datetime],.msg-item[data-timestamp],.message-item[data-timestamp],[data-msg-id][data-timestamp]')]
+  .filter(n=>shown(n)&&!excluded(n)&&!n.closest('header,nav,footer,button,.quote,blockquote,[role=toolbar]'))
+  .map(n=>['data-message-time','data-msg-time','data-send-time','datetime','data-timestamp'].map(k=>n.getAttribute(k)).find(Boolean))
+  .filter(v=>v&&/^(?:\d{10}(\d{3})?|(?:\d{2,4}[-./年]\d{1,2}[-./月]\d{1,2}日?)[T ]\d{1,2}:\d\d.*)$/.test(v))
  const ids=[...el.querySelectorAll('[data-message-id],[data-msg-id],[data-msgid],[data-messageid]')].filter(shown).map(n=>n.getAttribute('data-message-id')||n.getAttribute('data-msg-id')||n.getAttribute('data-msgid')||n.getAttribute('data-messageid'))
- return {uncertain,sig:JSON.stringify([text,files,ids]),selected,elsewhere,ambiguous,conflict,identified:matched||sameId,
+ return {uncertain,sig:JSON.stringify([text,files,ids,markers]),selected,elsewhere,ambiguous,conflict,identified:matched||sameId,
   hasTitle:!!label,ready,replaced,media:files.length>0,content:!!(files.length||ids.length||/\d{1,2}:\d{2}/.test(text)),busy}
 }
 async function currentChat(b,target){
  const key=b.s.chat
  let fresh=''
  if(b.c.simple){
-  fresh=await target.evaluate(rightSide,{key,pin:!!b.s.pin_chat}).catch(()=>{b.panelIssue='定位右侧消息区时页面已刷新';return ''})
+  if(b.scope?.date)fresh=await target.evaluate(rightSide,{key,preferTimed:true,timePin:!!b.s.time_pin}).catch(()=>'')
+  if(!fresh)fresh=await target.evaluate(rightSide,{key,pin:!!b.s.pin_chat}).catch(()=>{b.panelIssue='定位右侧消息区时页面已刷新';return ''})
  }
  for(const selector of [fresh,key].filter(Boolean)){
   const list=b.root().locator(selector)
@@ -182,6 +195,21 @@ async function currentChat(b,target){
   b.panelIssue=visible.length?'有多个右侧消息区，请重新指定聊天气泡所在区':'右侧消息区暂时隐藏'
  }
  return null
+}
+// Report dates and layout metrics only. Do not persist chat text, sender names, or IDs.
+async function describeChat(chat,scope,highlight=false){
+ if(!chat||!scope?.date)return ''
+ try{
+  const pos=await chat.evaluate((el,flash)=>{
+   const r=el.getBoundingClientRect()
+   if(flash&&el.animate)el.animate([{outline:'3px solid #1876ff',outlineOffset:'-4px'},{outline:'3px solid #1876ff',outlineOffset:'-4px'},{outline:'3px solid transparent',outlineOffset:'-4px'}],{duration:3400})
+   return [Math.round(r.width),Math.round(r.height),Math.max(0,el.scrollHeight-el.clientHeight)]
+  },highlight,ttl)
+  const day=await chat.evaluate(inspectDay,scope,{timeout:3200})
+  const days=day.earliest?day.earliest+(day.latest!==day.earliest?' 至 '+day.latest:''):day.clockOnlyCount?'仅有时分，未找到日期':'未找到消息日期'
+  const info='右栏 '+pos[0]+'×'+pos[1]+'，可滚动 '+pos[2]+' 像素，'+days+(day.earliest?'，所选日匹配 '+day.count+' 段':'')
+  return {info,found:!!day.earliest,hits:day.count}
+ }catch{return null}
 }
 async function snapshot(chat,target,old,b){
  if(!chat)return null
@@ -254,7 +282,7 @@ async function switchAndRead(b,row,id,ctx){
    if(attempt)b.log((b.label||'当前客户')+' · 正在重新核对聊天区')
    const startAt=Date.now()
    let end=startAt+(attempt?4500:Math.max(4200,b.delay+2300))
-   let prevSig=null,stable=0
+   let prevSig=null,stable=0,reported=false
    await pause(attempt?250:Math.min(b.delay,700))
    panel=await currentChat(b,target)
    for(let poll=0;Date.now()<end;poll++){
@@ -263,14 +291,24 @@ async function switchAndRead(b,row,id,ctx){
     if(!await verify())return {error:'客户行已变化，未读取'}
     last=await snapshot(panel,target,old,b)
     if(!last||last.busy||!last.ready)end=Math.min(startAt+18000,Math.max(end,Date.now()+1800))
+    if(b.scope&&last?.identified&&!last.conflict&&last.ready&&!proven(last,before,ctx.last,ctx)&&
+       (last.sig===before?.sig||last.sig===ctx.last?.sig||last.sig===ctx.last?.initial)){
+     // Old messages can remain visible for seconds while the new name is painted.
+     if(!attempt)end=Math.max(end,startAt+12000)
+     if(!reported&&!attempt&&Date.now()-startAt>2100){
+      reported=true
+      const status=await describeChat(panel,b.scope)
+      b.log((b.label||'当前客户')+' · 名字已切换，正在等消息更新'+(status?'。'+status.info:''))
+     }
+    }
     if(!last){panel=null;why=b.panelIssue||'找不到可见的聊天区'}
     else if(last.conflict)why=last.ambiguous?'客户名称相同或截断后无法区分，请展开客户栏':last.elsewhere?'中间客户行没有选中':'右侧聊天标题与客户不符'
     else if(!last.ready)why='右侧聊天仍在加载或内容为空'
     else if(last.sig===before?.sig||last.sig===ctx.last?.sig||last.sig===ctx.last?.initial){
-     why=last.identified?'的客户名已核对，但读到的正文和附件标识与切换前相同':'的聊天正文未变化，未验证客户身份'
-    }else if(!last.identified&&!last.selected)why='的正文变化了，但未能核对客户名或选中行'
+     why=last.identified?'客户名已核对，消息内容仍未更新':'聊天正文未变化，未验证客户身份'
+    }else if(!last.identified&&!last.selected)why='正文变化了，但未能核对客户名或选中行'
     else if(before?.hasTitle&&!last.identified)why='切换后暂时找不到聊天标题'
-    else why='的聊天还在更新，未能连续两次读到相同内容'
+    else why='聊天还在更新，未能连续两次读到相同内容'
     if(proven(last,before,ctx.last,ctx)&&Date.now()-startAt>=(attempt?180:Math.min(b.delay,850))){
      if(prevSig===last.sig)stable++
      else{prevSig=last.sig;stable=0}
@@ -279,7 +317,10 @@ async function switchAndRead(b,row,id,ctx){
     await pause(230)
    }
   }
-  if(!confirmed)return {error:why}
+  if(!confirmed){
+   const check=last?.identified&&!last.conflict&&await describeChat(panel,b.scope)
+   return {error:why+(check?'。'+check.info+'，可点「定位聊天」':'')}
+  }
   if(confirmed.uncertain)b.log((b.label||'当前客户')+' · 已用聊天标题和正文复核客户')
   if(!await verify())return {error:'读取前客户行已更换'}
   // A refreshed list with a detached original node must not redirect a read.
@@ -309,8 +350,8 @@ async function switchAndRead(b,row,id,ctx){
  }catch(e){
   await b.gate()
   if(!b.p||b.p.isClosed())throw Error('芝麻窗口已关闭，请重新打开芝麻')
-  if(e.historyFailure)return {error:'的'+e.message}
-  if(e.message.includes('会话已隐藏'))return {error:'的聊天区已隐藏，本次内容已丢弃'}
+  if(e.historyFailure)return {error:e.message}
+  if(e.message.includes('会话已隐藏'))return {error:'聊天区已隐藏，本次内容已丢弃'}
   if(!/Timeout|detached|not attached|strict mode|Execution context|closed|locator|ElementHandle/i.test(e.message))throw e
   return {error:'页面刷新导致客户或消息区定位失效'}
  }finally{
@@ -372,4 +413,4 @@ async function readCurrent(b){
   await pause(380)
  }
 }
-module.exports={switchAndRead,rowIdentity,proven,readCurrent}
+module.exports={switchAndRead,rowIdentity,proven,readCurrent,describeChat}

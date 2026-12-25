@@ -3,7 +3,7 @@
 // infer a date from a file name, a deadline in the conversation, or an unanchored clock.
 function inspectDay(chat,{date,today,keepNodes=false}={}){
  const all=[...chat.querySelectorAll('*')],index=new Map(all.map((n,i)=>[n,i]))
- const out={indices:[],lines:[],fromCustomer:[],earliest:'',latest:'',count:0,undated:0,firstTime:'',lastTime:'',visibleFirstTime:'',visibleLastTime:'',visibleCount:0,visibleBefore:false,visibleAfter:false}
+ const out={stampCount:0,clockOnlyCount:0,indices:[],lines:[],fromCustomer:[],earliest:'',latest:'',count:0,undated:0,firstTime:'',lastTime:'',visibleFirstTime:'',visibleLastTime:'',visibleCount:0,visibleBefore:false,visibleAfter:false}
  if(keepNodes){out.root=chat;out.nodes=[]}
  const iso=ms=>new Date(ms).toISOString().slice(0,10)
  today=today||iso(Date.now()+28800000)
@@ -20,8 +20,9 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
  const incoming='[data-sender=customer],[data-role=customer],[data-direction=in],.incoming,.received,.from-customer,.is-left,.message-left,.msg-left,.chat-left'
  const outgoing='[data-sender=staff],[data-role=staff],[data-direction=out],.outgoing,.from-staff,.message-right,.msg-right,.chat-right'
  const record='[data-message-id],[data-msg-id],[data-msgid],[data-messageid],[data-message-time],[data-msg-time],.message-item,.message-row,.msg-item,.msg-row,.chat-item,.chat-message,.chat-record-item,.messageItem,.chatItem,.msgItem,article,[role=listitem],'+incoming+','+outgoing
- const ignore='[hidden],[inert],[aria-hidden=true],script,style,template,iframe,nav,footer,form,blockquote,[contenteditable=true],.quoted,.quote,.reply-preview,.forward-message,[class*="avatar" i],[class*="emoji" i],.loading,.loading-mask,.el-loading-mask,.ant-spin-spinning'
- const content='a,button,textarea,input,pre,code,blockquote,[role=button],[data-filename],[data-file-name],.file-card,.file-message,.file-name,.filename,.msg-content,.message-content,.chat-content,.msg-text,.message-text,.chat-text,.text-content,.bubble,[class*="bubble" i],[class*="filename" i]'
+ const ignore='[hidden],[inert],[aria-hidden=true],script,style,template,iframe,nav,footer,form,blockquote,[contenteditable=true],.quoted,.quote,.reply-preview,.forward-message,[class*="quote-" i],[class*="-quote" i],[class*="forward-record" i],[class*="reply-content" i],[class*="avatar" i],[class*="emoji" i],.loading,.loading-mask,.el-loading-mask,.ant-spin-spinning'
+ const content='a,button,textarea,input,pre,code,blockquote,[role=button],[data-filename],[data-file-name],.file-card,.file-message,.file-name,.filename,.msg-text,.message-text,.chat-text,.text-content,.bubble,[class*="bubble" i],[class*="filename" i]'
+ const generic='.msg-content,.message-content,.chat-content'
  const visible=new Set(),rows=new Set(),marks=new Map(),counts=new Map(),rowCounts=new Map()
  const media='img,canvas,a[href],a[download],[data-filename],[data-file-name],.file-card,.file-message,[style*="url("]'
  const pad=v=>String(v).padStart(2,'0')
@@ -29,10 +30,12 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
  const hint=n=>/(?:^|[-_ ])(?:time|date|timestamp|datetime|stamp|msgtime|chattime|sendtime|createtime|msgdate|dateline|dateitem|timeline)(?:$|[-_ ])/i.test(String(n.className||''))||n.tagName==='TIME'
  const attrKeys=['data-message-time','data-msg-time','data-send-time','data-created-at','data-create-time','data-timestamp','datetime','data-time','data-date']
  const dayRe='(?:今天|今日|昨天|昨日|前天|(?:(?:20)?[0-9]{2}[-./年])?[0-9]{1,2}[-./月][0-9]{1,2}日?)'
+ const notName=/截止|截至|之前|以后|提交|报送|通知|要求|参赛|比赛|日期|时间|交稿|作品|活动|请|附件|下载|报名|工作日|有效期|报价|价格|付款|支付|元(?:整|起|每|\/)|[￥¥]|[。:；;!?！？]/
+ const startStamp=new RegExp('^('+dayRe+'[ T]*(?:上午|下午|晚上|中午|凌晨|早上)?\\s*\\d{1,2}:\\d\\d(?::\\d\\d)?)([^\\d:][^\\r\\n]{0,80})$')
  const stamp=new RegExp('^(.*?)('+dayRe+')(?:\\s*[(]?(?:星期|周)[一二三四五六日天][)]?)?(?:[T ]*(上午|下午|晚上|中午|凌晨|早上)?\\s*(\\d{1,2}):(\\d\\d)(?::\\d\\d(?:\\.\\d+)?)?)?$')
  const clock=/^(上午|下午|晚上|中午|凌晨|早上)?\s*(\d{1,2}):(\d\d)(?::\d\d)?$/
  function parse(raw,meta=false,allowName=false){
-  const s=norm(raw)
+  const s=norm(raw).replace(/(\d)\s*([-.:年/月])\s*(?=\d)/g,'$1$2')
   if(!s||s.length>138)return null
   if(meta&&(/^\d{10}(?:\d{3})?$/.test(s)||/^20\d\d-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)$/.test(s))){
    const time=(/^\d+$/.test(s)?Number(s)*(s.length===10?1000:1):Date.parse(s))+28800000
@@ -40,9 +43,13 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
    return {day:iso(time),time:new Date(time).toISOString().slice(11,16)}
   }
   const m=stamp.exec(s),c=!m&&clock.exec(s)
+  if(!m&&!c&&allowName){
+   const leading=startStamp.exec(s)
+   if(leading&&leading[2].trim()&&!notName.test(leading[2])&&!/^\s*(?:前|后|交|发|付|需|做|定|要|交稿)/.test(leading[2]))return parse(leading[1])
+  }
   if(!m&&!c)return null
   const [prefix,day,period,hour,minute]=m?m.slice(1):['','',...c.slice(1)]
-  if(prefix&&(!allowName||!hour||prefix.length>82||/截止|截至|之前|以后|提交|报送|通知|要求|参赛|比赛|日期|时间|交稿|作品|活动|请|附件|下载|报名|工作日|有效期|^\d+$|[。:；;!?！？]/.test(prefix)))return null
+  if(prefix&&(!allowName||!hour||prefix.length>82||notName.test(prefix)||/^\d+$/.test(prefix)))return null
   let time=''
   if(hour!=null){
    let h=+hour
@@ -64,40 +71,98 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
   return {day:full,time}
  }
  const within=(n,sel)=>{const a=n.closest(sel);return a&&a!==chat&&chat.contains(a)?a:null}
+ const header=n=>!!n&&(n.tagName==='HEADER'||/(?:head|meta|sender|author|name|info|from|nickname|send-user|top-bar)/i.test(String(n.className||'')))
+ const red=n=>{
+  const m=win.getComputedStyle(n).color.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+  return !!m&&+m[1]>=150&&+m[1]-m[2]>65&&+m[1]-m[3]>55
+ }
+ // A generic content wrapper may contain the entire chat, including its time
+ // labels. A bubble, quote, filename, or input is never a metadata source.
  for(const n of all){
   if(n.parentElement!==chat&&!visible.has(n.parentElement)||n.matches(ignore))continue
   if(n.checkVisibility&&!n.checkVisibility({opacityProperty:true,visibilityProperty:true,checkOpacity:true,checkVisibilityCSS:true})&&win.getComputedStyle(n).display!=='contents')continue
   visible.add(n)
-  const isRow=n.matches(record)
-  if(isRow)rows.add(n)
-  if(within(n,content)&&!isRow)continue
-  const timeHint=hint(n)
+  if(n.matches(record))rows.add(n)
+ }
+ const compact=n=>n&&n.childElementCount<=6&&n.textContent?.length<=145&&
+    !n.querySelector('img,canvas,video,button,a,iframe,textarea,input,[data-filename],.bubble,blockquote,.quote,.msg-text,.message-text,.file-card')
+ const expanded=new Set()
+ const expandedAncestor=n=>{for(let a=n;a&&a!==chat;a=a.parentElement)if(expanded.has(a))return true;return false}
+ for(const n of all){
+  if(!visible.has(n)||n.matches('img,canvas,video,svg,object'))continue
+  const body=within(n,content)
+  if(body&&(body!==n||!rows.has(n)))continue
+  const isRow=rows.has(n),timeHint=hint(n),container=within(n,generic)
   let t=null,explicit=false
-  if(isRow||timeHint||n.hasAttribute('data-time')||n.hasAttribute('data-date')||n.hasAttribute('data-timestamp')){
-   for(const k of attrKeys){
-    if(n.hasAttribute(k)&&(t=parse(n.getAttribute(k),true))){explicit=true;break}
-   }
-   if(!t&&timeHint&&n.title){t=parse(n.title,true);explicit=!!t}
+  for(const k of attrKeys){
+   if(n.hasAttribute(k)&&(t=parse(n.getAttribute(k),true))){explicit=true;break}
   }
-  if(!t&&n.childElementCount<=5){
-   const header=/head|meta|sender|author|name|info|from/i.test(String(n.className||''))||n.tagName==='HEADER'
-   const own=[...n.childNodes].filter(x=>x.nodeType===3).map(x=>norm(x.textContent)).filter(Boolean)
-   const row=within(n,record)
-   const structural=header||timeHint||n===row||!row||n===row.firstElementChild||n.parentElement===row.firstElementChild
-   if(!structural)continue
-   for(const s of own){
-    if(s.length>138)continue
-    t=parse(s,false,header||timeHint||n===row||!!row&&n===row.firstElementChild||!row&&n.parentElement!==chat)
-    if(!t&&header){
-     const left=s.match(/^(.{2,16}?[ T]?\d{1,2}:\d\d(?::\d\d)?)\s+[^\s]{1,60}$/)
-     if(left)t=parse(left[1])
+  if(!t&&(body||n.childElementCount>6))continue
+  const own=[...n.childNodes].filter(x=>x.nodeType===3).map(x=>norm(x.textContent)).filter(Boolean)
+  const short=compact(n)
+  const text=short?norm(n.innerText??n.textContent):''
+  const clue=/今天|今日|昨天|昨日|前天|\d\s*[:：./年月-]\s*\d/
+  if(!t&&!timeHint&&!clue.test(text)&&!clue.test(n.title)&&!own.some(x=>clue.test(x)))continue
+  const row=within(n,record)
+  const parent=n.parentElement
+  const inHeader=header(n)||parent!==chat&&header(parent)
+  const label=short&&red(n)
+  const first=row&&[...row.children].find(c=>visible.has(c)&&!c.matches('img,svg,[class*="avatar" i],[class*="head-img" i],[class*="headimg" i]'))
+  const headBranch=!!first&&first.contains(n)
+  const adjacent=short&&parent!==chat&&compact(parent)&&parent.childElementCount<=5&&
+    [...parent.children].some(c=>c!==n&&visible.has(c)&&norm(c.innerText)&&!c.matches(content))
+  const splitLine=short&&n.childElementCount>=2&&[...n.children].some(c=>clock.test(norm(c.innerText)))&&
+    [...n.children].some(c=>parse(c.innerText)?.day)
+  const hasTooltip=short&&clock.test(text)&&['title','data-original-title','aria-label'].some(k=>n.hasAttribute(k)&&parse(n.getAttribute(k),true)?.day)
+  const metadata=inHeader||label||timeHint||hasTooltip||splitLine&&headBranch
+  if(!explicit&&parent!==chat&&parent!==row&&compact(parent)&&
+    /截止|截至|交稿|报价|付款|支付|[￥¥]|提交日期|提交时间|报名时间|报送时间/.test(norm(parent.innerText)))continue
+  // A nested unlabelled clock still needs to be on a sender/header line.
+  const structural=isRow||metadata||headBranch||!row
+  if(!t&&(!structural||container&&!metadata&&!isRow&&!(headBranch&&adjacent)))continue
+  if(!t&&(metadata||headBranch&&adjacent)){
+   for(const attr of ['title','data-original-title','aria-label']){
+    const title=n.getAttribute(attr)
+    if(!title||!clue.test(norm(title)))continue
+    const a=parse(title,true)
+    if(a?.day&&(timeHint||a.time&&(clock.test(text)||label&&clue.test(text)))){
+     if(clock.test(text)&&a.time&&parse(text)?.time!==a.time)continue
+     t=a;explicit=true;break
     }
-    if(t)break
    }
-   if(!t&&timeHint&&n.textContent?.length<140)t=parse(n.innerText,false,false)
-   if(t&&t.day&&!t.time&&!timeHint&&!header&&row)continue
   }
-  if(t)marks.set(n,{...t,explicit})
+  const named=metadata||isRow||headBranch||!row&&parent!==chat
+  if(!t)for(const str of own){
+   if(str.length>138)continue
+   const found=parse(str,false,named)
+   if(found){t=found;break}
+  }
+  // Dates are sometimes wrapped separately from hours, minutes and seconds.
+  // Join only short header fragments. Never concatenate two messages.
+  if((!t||!t.day||!t.time)&&short&&n.childElementCount&&
+    (metadata||headBranch||!row)&&![...n.children].some(c=>!visible.has(c)||rows.has(c)||c.matches(content))){
+    const separate=norm([...n.childNodes].map(c=>c.textContent).join(' '))
+    for(const line of [separate,text]){
+     if((line.match(/\d{1,2}:\d\d/g)||[]).length>1)continue
+     const joined=parse(line,false,named)
+     if(joined?.day&&joined.time){
+      t=joined
+      if(!isRow&&!n.querySelector("p"))expanded.add(n)
+      break
+     }
+    }
+  }
+  if(!t)continue
+  if(t.day&&!t.time&&!timeHint&&!inHeader&&row&&!explicit)continue
+  // Ignore a lone time in ordinary paragraph text, including deadlines.
+  if(!metadata&&!explicit&&!isRow&&!adjacent&&n.matches('p,pre,code')&&row)continue
+  marks.set(n,{...t,explicit})
+ }
+ // An outer row may carry explicit data attributes and a visible time label.
+ // Keep conflicting stamps so the row is discarded, rather than guessing.
+ for(const m of marks.values()){
+  if(m.day)out.stampCount++
+  else if(m.time)out.clockOnlyCount++
  }
  // Partition wrappers at time and row boundaries, so a shared parent can
  // never authorize an adjacent, earlier message or its attachments.
@@ -180,6 +245,7 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
   for(let t=walker.nextNode();t;t=walker.nextNode()){
    const n=t.parentElement
    if(!visible.has(n)||n.closest('button,style,script'))continue
+   if(expanded.size&&expandedAncestor(n))continue
    for(const text of t.textContent.split(/\r?\n/)){
     const s=text.trim()
     if(!s||marks.has(n)&&parse(s,false,true))continue
