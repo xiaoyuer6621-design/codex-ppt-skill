@@ -65,11 +65,12 @@ function inspect(root, opt = {}) {
   const suffix=tag(seed)+common.map(c=>'.'+c).join('')
   const actual=children.filter(x=>x.matches(suffix)&&visible(x))
   // Do not include a header, footer, dangerous action or a different class of rows.
-  if(actual.length!==members.length)return
+  const filler=el=>/^(?:加载中|正在加载|加载更多|暂无(?:更多)?(?:数据|客户)|没有更多(?:了|数据)?|已经到底了|返回顶部)[.。…]*$/.test(txt(el))&&!el.querySelector('a,button,input')
+  if(actual.length!==members.length&&(k!=='rows'||actual.some(x=>!members.includes(x)&&!filler(x))))return
   const base=path(parent)
   if(!base)return
   const q=base+' > '+suffix
-  if(document.querySelectorAll(q).length!==members.length)return
+  if(document.querySelectorAll(q).length!==actual.length)return
   return {q,seed,box:r,n:members.length,score:(members.length>1?4:0)+Math.min(6,members.length)*2+
    (avatar(seed)?3:0)+(k==='staff'&&count.test(txt(seed))?5:0)+
    (k==='rows'&&(r.height>51||/\d:\d\d/.test(txt(seed)))?5:0)+(scrolling(parent)?3:0)}

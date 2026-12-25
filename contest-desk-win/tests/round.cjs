@@ -62,10 +62,18 @@ async function main(){
     }
    }
    get('.staff-item').onclick=()=>rows(1,14)
-   other.onclick=()=>rows(2,2)
+   rows(1,14)
+   other.onclick=()=>{
+    get('#c').innerText='客户(0)'
+    get('.clients').replaceChildren()
+    setTimeout(()=>rows(2,2),1450)
+   }
   })
   const logs=[]
-  const b=new Collector({simple:true,delay:450,selectors:{frame:'iframe',staff:'.staff-item',customers:'#c',rows:'.client',chat:'.chat-list'}},m=>logs.push(m),async()=>{})
+  const sel=await require('../layout.js')(page)
+  assert.ok(sel.rows&&sel.staff&&sel.frame,JSON.stringify(sel))
+  assert.equal(await frame.locator(sel.rows).count(),16)
+  const b=new Collector({simple:true,delay:450,selectors:{...sel,chat:'.stale-pin',pin_chat:'1'}},m=>logs.push(m),async()=>{})
   b.p=page;b.live=true
   b.read=async p=>({files:[],text:await p.innerText(),warnings:[]})
   const all=[]
@@ -77,7 +85,7 @@ async function main(){
   for(const [i,id] of expected.entries())assert.ok(all[i].text.endsWith(' '+id))
   assert.ok(logs.some(t=>t.includes('14/14')&&t.includes('确认 14 位')))
   assert.ok(logs.some(t=>t.includes('2/2')&&t.includes('确认 2 位')))
-  console.log('PASS embedded browser 16 DOM rows, 14 customers, 2 placeholders, changed timestamps and identical names, next employee 2/2')
+  console.log('PASS embedded browser 16 DOM rows, 14 customers, 2 placeholders, auto-detect, stale pin, changed timestamps and identical names, delayed next employee 2/2')
  }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

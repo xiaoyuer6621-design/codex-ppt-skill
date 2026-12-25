@@ -17,10 +17,11 @@ function rowIdentity(e,s){
   while(p&&p!==document.body&&!(/auto|scroll|overlay/.test(getComputedStyle(p).overflowY)&&p.scrollHeight>p.clientHeight+1))p=p.parentElement
   const base=p&&p!==document.body?p:e.parentElement
   const y=e.getBoundingClientRect().top-base.getBoundingClientRect().top+base.scrollTop
-  slot='y'+Math.round(y/4)
+  const fixed=base===e.parentElement&&!e.style.transform&&getComputedStyle(e).position!=='absolute'&&!e.parentElement.style.transform
+  slot=fixed?'i'+Array.prototype.indexOf.call(e.parentElement.children,e):'y'+Math.round(y/4)
  }
  const service=/^(?:加载中|正在加载|加载更多|暂无(?:更多)?(?:数据|客户)|没有更多(?:了|数据)?|已经到底了|返回顶部|全部|未流失|已流失|查看全部|下一页|上一页)[.。\s…]*$/
- const skip=!id&&(service.test(e.innerText.trim())||e.matches('[role=separator],[aria-hidden=true],.loading,.load-more,.list-footer,.list-header,.empty'))
+ const skip=service.test(e.innerText.trim())||e.matches('[role=separator],[aria-hidden=true],.loading,.load-more,.list-footer,.list-header,.empty')
  return [id||stable,!!id,String(slot),skip]
 }
 // Pick an actual point on the customer name line. Never activate a tag, link, menu or action button.
@@ -92,7 +93,7 @@ function observe(el,row){
 async function currentChat(b,target){
  const key=b.s.chat
  let fresh=''
- if(b.c.simple&&!b.s.pin_chat){
+ if(b.c.simple){
   fresh=await target.evaluate(rightSide,key).catch(()=>{b.panelIssue='定位右侧消息区时页面已刷新';return ''})
  }
  for(const selector of [fresh,key].filter(Boolean)){
@@ -133,6 +134,7 @@ function proven(s,before,prior,context){
  const already=open&&s.identified&&s.selected&&prior?.sig!==s.sig&&prior?.initial!==s.sig&&!context.unresolved
  if(unchanged){
   if(already||(!prior&&context.first&&open&&trusted))return true
+  if(context.staffChanged&&context.first&&open&&s.identified&&prior?.sig!==s.sig&&prior?.initial!==s.sig)return true
   return !!(s.identified&&s.selected&&s.replaced&&!s.media&&s.content)
  }
  if((context.unresolved||!before&&prior)&&!trusted)return false

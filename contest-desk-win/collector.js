@@ -45,7 +45,12 @@ module.exports=class Collector{
   if(prev.frame!==found.frame&&found.frame)for(let k of ['staff','customers','rows','chat','yesterday'])if(!found[k])delete selectors[k]
   for(let k of Object.keys(prev))if(prev['pin_'+k])selectors[k]=prev[k]
   this.s=selectors
-  if(selectors.rows&&this.c.simple&&!selectors.pin_chat){
+  if(this.c.simple&&selectors.customers&&found.rows&&selectors.rows!==found.rows){
+   const c=await this.loc('customers').first().boundingBox({timeout:1200}).catch(()=>null)
+   const q=selectors.rows&&await this.loc('rows').first().boundingBox({timeout:1200}).catch(()=>null)
+   if(!q||c&&(q.x+q.width<c.x+20||q.x>c.x+c.width+65)){selectors.rows=found.rows;delete selectors.pin_rows}
+  }
+  if(selectors.rows&&this.c.simple){
    const first=this.loc('rows').first()
    const q=await first.evaluate(require('./panel.js').rightSide,selectors.chat||'',{timeout:1800}).catch(()=>null)
    if(q)selectors.chat=q
@@ -110,6 +115,45 @@ module.exports=class Collector{
   }
   fail('列表过长，未确认翻页完成')
  }
+ async listState(){
+  if(!this.s.rows)return ''
+  return this.loc('rows').evaluateAll(nodes=>{
+   const ids=nodes.filter(e=>e.getClientRects().length&&!/^(?:加载中|正在加载|加载更多|暂无(?:更多)?(?:数据|客户)|没有更多(?:了|数据)?|已经到底了|返回顶部)[.。\s…]*$/.test(e.innerText.trim())).slice(0,40).map(e=>
+    (['data-customer-id','data-client-id','data-external-userid','data-contact-id','data-user-id','data-row-key','data-id'].map(k=>e.getAttribute(k)).find(Boolean)||'')+':'+
+    (e.innerText||'').trim().split('\n')[0].replace(/\s*(刚刚|昨天|\d+分钟前|\d+小时前|\d+天前|\d\d?:\d\d)\s*$/,''))
+   return ids.join('|')
+  }).catch(()=>'')
+ }
+ async settleStaff(tab,previous,staff,staffId){
+  const until=Date.now()+Math.max(4600,this.delay+2600)
+  let last=null,firstAt=0,looked=false
+  while(Date.now()<until){
+   await this.gate()
+   const label=await tab.innerText({timeout:900}).catch(()=>'')
+   const shown=label.replace(/\s/g,'')
+   const signature=await this.listState()
+   const empty=/^客户[(（]0[)）]$/.test(shown)
+   const stamp=shown+'\n'+signature
+   if(stamp!==last){firstAt=Date.now();last=stamp}
+   const waiting=await tab.evaluate(el=>{
+    const parent=el.parentElement?.parentElement
+    return [...parent?.querySelectorAll('[aria-busy=true],.ant-spin-spinning,.el-loading-mask,.loading-mask')||[]].some(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden')
+   },undefined,{timeout:800}).catch(()=>true)
+   if(!looked&&Date.now()-firstAt>900&&!signature&&!empty){
+    looked=true
+    const found=await detect(this.p)
+    if(found.rows&&found.frame===this.s.frame){this.s.rows=found.rows;continue}
+   }
+   const stale=previous&&previous===signature
+   if(!waiting&&/^客户(?:[(（]\d+[)）])?$/.test(shown)&&!stale&&
+    (empty?!signature:!!signature||!this.s.rows)&&Date.now()-firstAt>=(empty?1250:220)){
+     if(staff&&(await staff.evaluate(rowIdentity,{}))[0]!==staffId)fail('员工位置发生变化')
+     return shown
+   }
+   await pause(135)
+  }
+  fail('员工切换后客户栏未稳定，已保留这一位待重试')
+ }
  async *scan(date,limit=0,preview=false){
   const c=this.c
   this.delay=Math.max(450,+c.delay||950)
@@ -136,11 +180,12 @@ module.exports=class Collector{
   for await(const [staff,staffId,staffStrong,staffSlot] of s.staff?this.list('staff'):[[null]]){
    const staffKey=staffStrong?'id:'+staffId:'name:'+staffId+'|'+staffSlot
    try{
+   const previous=c.simple&&staffCount>0?await this.listState():''
    if(staff){this.log('正在检查第 '+(++staffCount)+' 位员工');await this.hit(staff)}
    const tab=this.loc('customers')
    if(!/^客户(?:[(（]\d+[)）])?$/.test((await tab.innerText()).replace(/\s/g,'')))fail('未定位到“客户”栏，已停止，请打开按员工视图')
    await this.hit(tab)
-   const shown=(await tab.innerText()).replace(/\s/g,'')
+   const shown=c.simple?await this.settleStaff(tab,previous,staff,staffId):(await tab.innerText()).replace(/\s/g,'')
    if(/^客户[(（]0[)）]$/.test(shown)){this.log('本员工在所选日期没有客户，跳过');continue}
    if(!s.rows||!s.chat){
     const detected=await detect(this.p)
@@ -157,13 +202,17 @@ module.exports=class Collector{
    if(total)this.log('当前员工的客户标签显示 '+total[1]+' 人')
    const expected=total?Number(total[1]):0,seenRows=new Set()
    let staffRead=0,staffOk=0
-   ctx.first=true
+   ctx.first=true;ctx.staffChanged=!!previous;ctx.unresolved=false
    let prev='',page=0
    for(;;){
     if(++page>400)fail('超出分页上限')
     let i=0
     for await(const [row,id,strong,slot] of this.list('rows',seenRows,page)){
      await this.gate()
+     if(expected&&staffRead>=expected){
+       yield {staffGap:true,staff:staffCount,reason:'员工 '+staffCount+' 核对后仍有无法归类的额外行，已按客户标签人数停止该员工并继续下一位'}
+       break
+     }
      i++;staffRead++
      ctx.index=staffRead;ctx.slot=slot
      const {rec,error}=await switchAndRead(this,row,id,ctx)
@@ -180,7 +229,6 @@ module.exports=class Collector{
      }
      if(++count===limit)return
      if(s.back)await this.hit(this.loc('back'))
-     if(expected>0&&staffRead>=expected)break
     }
     if(expected>0&&staffRead>=expected)break
     if(!i)fail('列表未识别到可用客户')
@@ -197,7 +245,7 @@ module.exports=class Collector{
    }catch(e){
     await this.gate()
     if(!this.p||this.p.isClosed()||/登录|权限|点击目标异常|手动停止|日期筛选|超出分页上限/.test(e.message))throw e
-    const msg=/列表未识别|分页未生效|定位客户或聊天区/.test(e.message)?e.message:'客户列表刷新或定位不成功'
+    const msg=/列表未识别|分页未生效|定位客户或聊天区|员工切换后|员工位置发生变化/.test(e.message)?e.message:'客户列表刷新或定位不成功'
     yield {staffGap:true,staff:staffCount,reason:'员工 '+staffCount+'：'+msg+'。已标记待重试，继续下一位员工'}
    }
   }
@@ -223,7 +271,7 @@ module.exports=class Collector{
       if(!img&&!el.download&&!/\.(docx?|xlsx?|pptx?|pdf|txt|png|jpe?g|webp|bmp|gif|zip|rtf)(?:[?#\s]|$)|下载|附件/i.test(name+' '+u.pathname))continue
       links.push([u.href,name,img])
     }
-    return {top:e.scrollTop,height:e.scrollHeight,view:e.clientHeight,lines:e.innerText.trim().split(/\r?\n/),links,blocked:e.querySelectorAll('a:not([href]),button').length>0&&/下载|\.pdf|\.doc|\.ppt|\.xlsx|\.zip/i.test(e.innerText)}
+    return {top:e.scrollTop,height:e.scrollHeight,view:e.clientHeight,lines:e.innerText.trim().split(/\r?\n/),links}
   },action)
   // Require the selected container itself to scroll. A short one-screen conversation is valid too.
   let stable=0,prev=''
@@ -242,11 +290,9 @@ module.exports=class Collector{
    if(step===179)warnings.push('未确认聊天开头，需复核')
   }
   stable=0
-  let blocked=false
   for(let step=0;step<400;step++){
    await this.gate()
    let a=await snap()
-   blocked ||= a.blocked
    let last=chunks.at(-1)||[],lines=a.lines
    if(lines.join('\n')!==last.join('\n'))chunks.push(lines)
    for(let [href,name,img]of a.links){
