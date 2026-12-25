@@ -23,10 +23,11 @@ async function run(){
  assert.equal(t[MAIN].length,1)
  assert.equal(t[MAIN][0].累计咨询人数,'2')
  assert.equal(await push('A',{...r,比赛年份:'2026',比赛名称:'2026年度春雨教学设计大赛'}),'added')
- assert.equal(await push('A',{...r,城市:'乙市'}),'added')
+ assert.equal(await push('A',{...r,城市:'乙市'}),'review')
+ assert.equal(await push('A',{...r,城市:'乙市',fileIndexes:[]}),'added')
  assert.equal(t[MAIN].length,3)
  assert.equal(await push('A',{比赛名称:'某赛事'}),'review')
- assert.equal(t[Q].length,1)
+ assert.equal(t[Q].length,2)
  assert.equal(await push('A',{...r,作品提交截止时间:'2025-05-03',correction:true}),'updated')
  assert.equal(t[MAIN][0].作品提交截止时间,'2025-05-03')
  t[MAIN][0].作品提交截止时间='2025-05-12'
