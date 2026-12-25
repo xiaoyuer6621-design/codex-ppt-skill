@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 970 1998 155"><defs>
+<linearGradient id="g" x2=".8" y2="1"><stop stop-color="#b4e0b3"/><stop offset=".55" stop-color="#74b68b"/><stop offset="1" stop-color="#dcebc2"/></linearGradient>
+<linearGradient id="b" x2=".8" y2="1"><stop stop-color="#a9e0e7"/><stop offset=".55" stop-color="#62b9d1"/><stop offset="1" stop-color="#d1ebed"/></linearGradient>
+<linearGradient id="y" x2=".8" y2="1"><stop stop-color="#fff0b7"/><stop offset=".55" stop-color="#eec16c"/><stop offset="1" stop-color="#fff4d3"/></linearGradient>
+<linearGradient id="p" x2=".8" y2="1"><stop stop-color="#ffd9cc"/><stop offset=".6" stop-color="#e99093"/><stop offset="1" stop-color="#f0dfd9"/></linearGradient>
+<linearGradient id="i"><stop stop-color="#dcebc8"/><stop offset=".45" stop-color="#fff7db"/><stop offset="1" stop-color="#c9e3c6"/></linearGradient>
+<linearGradient id="t"><stop stop-color="#006e68"/><stop offset="1" stop-color="#00a890"/></linearGradient>
+<linearGradient id="s"><stop stop-color="#f8faed"/><stop offset="1" stop-color="#def1eb"/></linearGradient>
+<linearGradient id="l" x2="1" y2="1"><stop stop-color="#a9d193"/><stop offset=".55" stop-color="#50aa93"/><stop offset="1" stop-color="#24716e"/></linearGradient>
+<linearGradient id="o"><stop stop-color="#dfe19a"/><stop offset="1" stop-color="#729f60"/></linearGradient>
+<linearGradient id="c" x2="1" y2="1"><stop stop-color="#ffb6a1"/><stop offset=".65" stop-color="#ed8575"/><stop offset="1" stop-color="#c8574f"/></linearGradient>
+<linearGradient id="w" x2=".6" y2="1"><stop stop-color="#c6eae0"/><stop offset=".55" stop-color="#64c4cf"/><stop offset="1" stop-color="#219bb8"/></linearGradient>
+</defs><g id="waves"><path d="M0 1040 C155 990 214 1036 369 1008 S582 978 727 1034 S926 1033 1020 1017 S1142 1063 1289 1025 S1518 1057 1641 1000 S1868 975 1998 1010 L1998 1125 H0Z" fill="url(#w)"/><path d="M0 1072 C250 1120 310 1007 495 1043 S747 1093 919 1065 S1163 1014 1283 1068 S1521 1080 1625 1013 S1840 1067 1998 1037 L1998 1125 H0Z" fill="#65c5ca" opacity=".8"/><path d="M0 1118 Q210 1038 398 1073 T756 1093 T1073 1080 T1364 1102 T1637 1044 T1998 1085 L1998 1125 H0Z" fill="#279fba" opacity=".82"/><path d="M0 1092 Q240 1118 398 1067 T775 1090 T1125 1068 T1400 1106 T1640 1029 T1998 1060" fill="none" stroke="#d3f0e9" stroke-width="10"/><path d="M340 1082 Q544 1027 717 1103 T1117 1107 T1448 1088" fill="none" stroke="#efcf83" stroke-width="4"/><path d="M1260 1120 Q1340 1087 1400 1095 T1535 1045 Q1573 1010 1617 1010" fill="none" stroke="#fff8e7" stroke-width="11" stroke-linecap="round" stroke-dasharray="23 9 15 6 8 5"/></g></svg>
