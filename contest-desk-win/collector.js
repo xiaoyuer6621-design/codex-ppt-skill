@@ -4,7 +4,8 @@ const {walk,joinHistory}=require('./history.js')
 const {employeeName}=require('./staff.js')
 const detect=require('./layout.js'),applyDate=require('./date-filter.js')
 const {chromium}=require('playwright-core')
-const {switchAndRead,rowIdentity}=require('./conversation.js')
+const {openPreview}=require('./preview.js')
+const {switchAndRead,rowIdentity,readCurrent}=require('./conversation.js')
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
 const fail=m=>{throw Error(m)}
 module.exports=class Collector{
@@ -156,6 +157,19 @@ module.exports=class Collector{
   }
   fail('员工切换后客户栏未稳定，已保留这一位待重试')
  }
+ async *trial(){
+  this.delay=Math.max(450,+this.c.delay||950)
+  let name=''
+  if(this.s.staff){
+   const staff=this.loc('staff')
+   const active=await staff.evaluateAll(nodes=>nodes.map((n,i)=>[n,i]).filter(([n])=>n.getClientRects().length&&(nodes.length===1||n.matches('[aria-current=true],[aria-selected=true],[data-selected=true]')||/(?:^|[\s_-])(?:active|selected|current|on)(?:$|[\s_-])/i.test(String(n.className)))).map(o=>o[1])).catch(()=>[])
+   if(active.length===1)name=await staff.nth(active[0]).evaluate(employeeName).catch(()=>'')
+  }
+  this.onStaff?.(name||'当前选中员工',1)
+  this.label=(name?name+' · ':'')+'当前客户'
+  this.log(this.label+' · 正在核对聊天标题与选中行')
+  yield await readCurrent(this)
+ }
  async *scan(date,limit=0,preview=false){
   const c=this.c
   this.delay=Math.max(450,+c.delay||950)
@@ -259,15 +273,16 @@ module.exports=class Collector{
   this.log('员工列表检查结束，共 '+staffCount+' 位员工')
  }
  async read(chat,refresh){
-  const warnings=[],files=[],links=new Map(),chunks=[],pixels=new Map()
+  const warnings=[],files=[],links=new Map(),chunks=[],pixels=new Map(),bigPics=new Map()
   let pixelBudget=28*1024*1024
   const snap=async()=>chat.evaluate(e=>{
-    const visible=n=>n.isConnected&&n.getClientRects().length&&!n.closest('[hidden],[aria-hidden=true],[inert]')&&(!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))
+    const hiddenChild=n=>{const a=n.closest('[aria-hidden=true],[inert]');return a&&a!==e&&e.contains(a)}
+    const visible=n=>n.isConnected&&n.getClientRects().length&&!n.closest('[hidden]')&&!hiddenChild(n)&&(!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))
     if(!visible(e))throw Error('会话已隐藏，已停止读取')
     let links=[]
     for(let el of e.querySelectorAll('a[href],img[src],img[data-src],img[data-original]')){
       if(!visible(el))continue
-      if(el.closest('[class*="avatar" i],[class*="emoji" i],[class*="face-icon" i],[aria-hidden=true]'))continue
+      if(el.closest('[class*="avatar" i],[class*="emoji" i],[class*="face-icon" i]'))continue
       const img=el.tagName==='IMG'
       if(img&&el.getBoundingClientRect().width<58&&el.getBoundingClientRect().height<58)continue
       if(img&&el.naturalWidth&&Math.max(el.naturalWidth,el.naturalHeight)<75&&!el.getAttribute('data-src'))continue
@@ -305,10 +320,18 @@ module.exports=class Collector{
    for(let [href,name,img]of a.links){
     if(links.size>=48&&!links.has(href))continue
     links.set(href,{href,name,img})
-    if(!img||pixels.has(href)||pixels.size>=24||pixelBudget<10000)continue
+    if(img&&refresh&&!bigPics.has(href)&&pixelBudget>10000){
+     const hd=await openPreview(this,chat,href,refresh)
+     if(hd&&hd.length<=pixelBudget){
+      pixelBudget+=pixels.get(href)?.length||0
+      pixels.delete(href);pixelBudget-=hd.length;bigPics.set(href,hd)
+      this.log('已打开大图并取得图片，读完对话后核实内容')
+     }
+    }
+    if(bigPics.has(href)||!img||pixels.has(href)||pixels.size>=24||pixelBudget<10000)continue
     // Keep natural pixels while this exact image is in the virtual message viewport.
     const pic=await chat.evaluate((el,href)=>{
-     const target=[...el.querySelectorAll('img')].find(n=>(n.currentSrc||n.src)===href&&!n.closest('[hidden],[aria-hidden=true],[inert]')&&(!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))
+     const target=[...el.querySelectorAll('img')].find(n=>(n.currentSrc||n.src)===href&&!n.closest('[hidden]')&&(!el.contains(n.closest('[aria-hidden=true],[inert]'))||el===n.closest('[aria-hidden=true],[inert]'))&&(!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))
      if(!target?.complete||Math.max(target.naturalWidth,target.naturalHeight)<80||target.naturalWidth*target.naturalHeight>14000000)return null
      const r=target.getBoundingClientRect(),b=el.getBoundingClientRect()
      if(r.bottom<b.top||r.top>b.bottom||r.width<42||r.height<42)return null
@@ -323,7 +346,7 @@ module.exports=class Collector{
     },href).catch(()=>null)
     if(pic){const buf=Buffer.from(pic,'base64');if(buf.length<=pixelBudget){pixels.set(href,buf);pixelBudget-=buf.length}}
    }
-   await readCards(this,chat,files,warnings,cardNames)
+   await readCards(this,chat,files,warnings,cardNames,refresh)
   }
   chat=await walk(this,chat,refresh,collect)
   let text=joinHistory(chunks),budget=36*1024*1024,attempts=0
@@ -334,7 +357,17 @@ module.exports=class Collector{
   const docOrigin=await chat.evaluate(e=>location.origin)
   for(let {href,name,img} of [...links.values()].sort((a,b)=>Number(a.img)-Number(b.img))){
    await this.gate()
+   if(cardNames.urls?.has(href))continue
    if(++attempts>24||budget<=0||files.length>=24){warnings.push('超过单次附件限额');break}
+   if(bigPics.has(href)){
+    const buffer=bigPics.get(href)
+    if(buffer.length>budget)warnings.push('图片总量超限，部分大图待处理')
+    else if(!files.some(f=>f.buffer.equals(buffer))){
+     files.push({name:'通知大图'+(files.length+1)+'.png',buffer,rendered:true})
+     budget-=buffer.length
+    }
+    continue
+   }
    let url=new URL(href)
    const visibleImage=async()=>{
     if(!img)return false

@@ -55,17 +55,41 @@ function remember(el){
  return {el,first:el.firstElementChild,last:el.lastElementChild,child:el.firstElementChild?.firstElementChild}
 }
 function observe(el,row){
- if(!el.isConnected||el.matches('body,html'))return null
- const shown=n=>n?.isConnected&&n.getClientRects().length&&!n.closest('[hidden],[inert],[aria-hidden=true]')&&
+ const refuse=reason=>({problem:reason})
+ if(!el.isConnected||el.matches('body,html'))return refuse('聊天区域已重建，正在重新定位')
+ const shown=n=>n?.isConnected&&n.getClientRects().length&&!n.closest('[hidden]')&&
   (!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))
- if(!shown(el))return null
+ if(!shown(el))return refuse('已定位的会话不在显示层')
  const box=el.getBoundingClientRect()
- if(box.width<65||box.height<32||!el.getClientRects().length)return null
+ if(box.width<65||box.height<32)return refuse('聊天容器尺寸异常，请指认消息气泡附近的区域')
+ const d=el.ownerDocument
+ const width=d.defaultView?.innerWidth||d.documentElement.clientWidth||d.body.clientWidth
+ const height=d.defaultView?.innerHeight||d.documentElement.clientHeight||d.body.clientHeight
+ let uncertain=false
  if(row.checkFront){
-  if(box.left<row.right-36)return null
-  const d=el.ownerDocument,left=Math.max(0,box.left),top=Math.max(0,box.top)
-  const w=Math.min(box.right,d.documentElement.clientWidth)-left,h=Math.min(box.bottom,d.documentElement.clientHeight)-top
-  if(w<64||h<32||![[.18,.18],[.79,.19],[.5,.47],[.18,.8],[.79,.78]].some(([x,y])=>el.contains(d.elementFromPoint(left+w*x,top+h*y))))return null
+  if(box.right<=row.left+60||box.left<row.left-20)return refuse('定位到了客户栏，需重新指定右边聊天区')
+  const left=Math.max(0,box.left),top=Math.max(0,box.top)
+  const w=Math.min(box.right,width)-left,h=Math.min(box.bottom,height)-top
+  if(w<64||h<32)return refuse('聊天区域在视口外，请将芝麻窗口最大化')
+  let front=0,shield=0,covered=0
+  for(const [x,y] of [[.18,.18],[.79,.19],[.5,.47],[.18,.8],[.79,.78]]){
+   const px=left+w*x,py=top+h*y
+   const t=d.elementFromPoint(px,py)
+   if(!t)continue
+   if(el.contains(t)){front++;continue}
+   const stack=d.elementsFromPoint(px,py)
+   const above=stack.slice(0,stack.findIndex(n=>el.contains(n))<0?stack.length:stack.findIndex(n=>el.contains(n)))
+   if(above.some(n=>!n.contains(el)&&n.matches('dialog[open],[role=dialog],[aria-modal=true],.el-overlay,.ant-modal-mask,.el-loading-mask,.loading-mask'))){covered++;continue}
+   if(above.some(n=>{
+    if(n.contains(el))return false
+    const st=getComputedStyle(n)
+    if(n.matches('iframe,video,canvas')&&!/watermark/i.test(n.className||''))return true
+    return Number(st.opacity)>.9&&(/^rgb\(/.test(st.backgroundColor)||st.backgroundImage!=='none'&&!/watermark/i.test(n.className||''))
+   })){covered++;continue}
+   if(stack.some(n=>el.contains(n))||t.contains(el))shield++
+  }
+  if(!front&&covered>=3)return refuse('消息上方有弹窗或其他页面，请先关闭弹窗')
+  uncertain=!front||box.left<row.right-40||!!el.closest('[inert],[aria-hidden=true]')
  }
  const normal=t=>String(t||'').normalize('NFKC').replace(/[\s\u200b-\u200f\ufeff]/g,'').replace(/[@＠](微信|企业微信|微信用户|外部联系人).*$/,'').replace(/\.{2,}$/,'').toLowerCase()
  let sameId=false,wrongId=false
@@ -77,7 +101,7 @@ function observe(el,row){
  let label=''
  // The conversation heading belongs to the right-hand panel only. Do not treat a message as a heading.
  for(let node=el,i=0;node&&i<9&&!label;node=node.parentElement,i++){
-  if(node.getBoundingClientRect().left<row.right-46)break
+  if(node.getBoundingClientRect().left<row.left+25)break
   for(let p=node.previousElementSibling,j=0;p&&j<6&&!label;p=p.previousElementSibling,j++){
    const b=p.getBoundingClientRect()
    if(b.width<20||b.height<3||b.bottom>box.top+15||b.bottom<box.top-195||b.right<box.left+40||b.height>220)continue
@@ -87,11 +111,26 @@ function observe(el,row){
    if(m)label=normal(m[1])
   }
  }
+ if(!label&&row.checkFront){
+  // The customer header may live in a sibling toolbar in a different wrapper.
+  for(const n of d.querySelectorAll('header,[class*="title" i],[class*="header" i],div,span')){
+   if(el.contains(n)||n.contains(el)||n.childElementCount>15)continue
+   const b=n.getBoundingClientRect()
+   if(b.left<Math.max(row.left+36,box.left-70)||b.top>box.top+6||b.bottom<box.top-225||b.height>96||b.height<4||!shown(n))continue
+   const h=(n.innerText||'').replace(/\s+/g,'')
+   const m=h.length<230&&h.match(/与(.{1,100}?)的聊天(?:记录)?/)
+   if(m){label=normal(m[1]);break}
+  }
+ }
  const names=row.names.map(normal).filter(Boolean)
  const matched=!!label&&names.some(n=>label===n||Math.min(label.length,n.length)>=5&&(label.startsWith(n)||n.startsWith(label))&&row.names.some(k=>/…|\.{2,}/.test(k)))
  const conflict=wrongId||!!(label&&names.length&&!matched&&!sameId)||elsewhere
  const text=(el.innerText||'').replace(/\r/g,'').split('\n').filter(s=>!/^(?:导出聊天|下载中心|切换最新置顶|加载更多消息|查看更多消息|加载更早消息|查看历史消息|消息|文件|图片|语音|视频|音视频通话|更多)$/.test(s.trim())).join('\n').trim()
- const media=[...el.querySelectorAll('img[src],img[data-src],img[data-original],a[href],video[src]')].filter(n=>shown(n)&&!n.closest('[class*="avatar" i],[class*="emoji" i],[aria-hidden=true]')&&(n.tagName!=='IMG'||n.width>52||n.height>52))
+ const excluded=n=>{
+  const parent=n.closest('[aria-hidden=true],[inert]')
+  return parent&&parent!==el&&el.contains(parent)
+ }
+ const media=[...el.querySelectorAll('img[src],img[data-src],img[data-original],a[href],video[src]')].filter(n=>shown(n)&&!excluded(n)&&!n.closest('[class*="avatar" i],[class*="emoji" i]')&&(n.tagName!=='IMG'||n.width>52||n.height>52))
  // Some media URLs share a pathname. Compare resource IDs, never transient URL signatures.
  const files=media.map(n=>{
   const raw=n.currentSrc||n.src||n.href||n.getAttribute('data-src')||n.getAttribute('data-original')||''
@@ -103,11 +142,14 @@ function observe(el,row){
   }catch{}
   return identity
  })
+ // If a transparent watermark or clipped row prevents a hit-test, require
+ // a matching heading or explicit customer ID, never trust a highlight alone.
+ if(uncertain&&!matched&&!sameId&&!wrongId&&!label)return refuse('页面层次有重叠，无法核对聊天标题和客户，未读取')
  const busy=el.matches('[aria-busy=true]')||[...el.querySelectorAll('[aria-busy=true],.ant-spin-spinning,.el-loading-mask,.loading-mask')].some(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden')
  const ready=!busy&&!!(files.length||text&&!/^(?:加载中|正在加载|请稍候|消息|导出聊天|下载中心|请选择客户|请选择会话)[\.…。 ]*$/.test(text))
  const replaced=false
  const ids=[...el.querySelectorAll('[data-message-id],[data-msg-id],[data-msgid],[data-messageid]')].filter(shown).map(n=>n.getAttribute('data-message-id')||n.getAttribute('data-msg-id')||n.getAttribute('data-msgid')||n.getAttribute('data-messageid'))
- return {sig:JSON.stringify([text,files,ids]),selected,elsewhere,conflict,identified:matched||sameId,
+ return {uncertain,sig:JSON.stringify([text,files,ids]),selected,elsewhere,conflict,identified:matched||sameId,
   hasTitle:!!label,ready,replaced,media:files.length>0,content:!!(files.length||ids.length||/\d{1,2}:\d{2}/.test(text)),busy}
 }
 async function currentChat(b,target){
@@ -137,7 +179,7 @@ async function snapshot(chat,target,old,b){
   if(!row){b.panelIssue='客户行已刷新';return null}
   row.checkFront=!!b.c.simple
   const data=await chat.evaluate(observe,row,ttl)
-  if(!data){b.panelIssue='右侧聊天区被遮挡、隐藏或已切换位置';return null}
+  if(!data||data.problem){b.panelIssue=data?.problem||'聊天容器尚未就绪';return null}
   if(old)data.replaced=await old.evaluate(a=>!a.el.isConnected||
     !!(a.first&&!a.first.isConnected&&a.last&&!a.last.isConnected)||!!(a.child&&!a.child.isConnected)).catch(()=>false)
   return data
@@ -147,7 +189,7 @@ async function snapshot(chat,target,old,b){
  }
 }
 function proven(s,before,prior,context){
- if(!s?.ready||s.conflict)return false
+ if(!s?.ready||s.conflict||s.uncertain&&!s.identified)return false
  const trusted=s.identified||s.selected
  const unchanged=s.sig===before?.sig||s.sig===prior?.sig||s.sig===prior?.initial
  // The first customer may already be open. On a later row a new title alone is insufficient.
@@ -227,6 +269,7 @@ async function switchAndRead(b,row,id,ctx){
    }
   }
   if(!confirmed)return {error:why}
+  if(confirmed.uncertain)b.log((b.label||'当前客户')+' · 已用聊天标题和正文复核客户')
   if(!await verify())return {error:'读取前客户行已更换'}
   // A refreshed list with a detached original node must not redirect a read.
   if(!await target.evaluate(t=>t.isConnected))return {error:'客户列表已重新加载'}
@@ -263,4 +306,59 @@ async function switchAndRead(b,row,id,ctx){
   for(const x of handles)await x.dispose().catch(()=>{})
  }
 }
-module.exports={switchAndRead,rowIdentity,proven}
+
+// Read just the customer's currently open conversation, with no list navigation,
+// date filter, cloud write, or guess based on a previous selection.
+async function readCurrent(b){
+ const rows=b.loc('rows')
+ const start=Date.now()
+ let why='未找到当前行，请在中间点开一位有消息的客户'
+ for(;;){
+  await b.gate()
+  const n=await rows.count()
+  if(n>0){
+   const all=await rows.evaluateAll(els=>els.map((el,i)=>({
+    i,active:el.matches('[aria-selected=true],[data-selected=true],[aria-current=true]')||/(?:^|[\s_-])(?:active|current|selected|checked|chosen|on)(?:[\s_-]|$)/i.test(String(el.className)),
+    visible:el.getClientRects().length>0&&el.getBoundingClientRect().bottom>0&&el.getBoundingClientRect().top<innerHeight
+   })).filter(x=>x.visible).sort((x,y)=>Number(y.active)-Number(x.active)).slice(0,36))
+   const active=all.filter(o=>o.active)
+   const candidates=active.length===1?active:all
+   const matches=[]
+   const first=candidates[0]
+   if(first){
+    const panel=await currentChat(b,rows.nth(first.i))
+    for(const o of candidates){
+     const row=rows.nth(o.i)
+     const s=await snapshot(panel,row,null,b)
+     if(s?.ready&&!s.conflict&&s.identified)matches.push(o.i)
+     else if(!s&&b.panelIssue)why=b.panelIssue
+     else if(s?.busy)why='聊天还没加载完，请稍候再试'
+     else if(s&&!s.identified)why='未匹配到右侧标题，请先在芝麻中间点开一位客户'
+    }
+   }
+   if(matches.length===1){
+    const row=rows.nth(matches[0])
+    const [id,strong,slot,skip]=await row.evaluate(rowIdentity,b.s)
+    if(!id||skip)throw Error('当前选中的不是可用客户')
+    const check=async()=>{
+     await b.gate()
+     const pair=await row.evaluate(rowIdentity,b.s,{timeout:1200}).catch(()=>null)
+     if(!pair||pair[0]!==id||!strong&&slot!==pair[2])return null
+     const chat=await currentChat(b,row)
+     const s=await snapshot(chat,row,null,b)
+     return s?.ready&&s.identified&&!s.conflict?chat:null
+    }
+    await pause(650)
+    const chat=await check()
+    if(chat){
+     const rec=await b.read(chat,check)
+     if(!await check())throw Error('试读期间客户已变化，已丢弃本次内容')
+     return {id,position:1,...rec}
+    }
+   }else if(matches.length>1)why='多位客户同名，无法核实当前聊天'
+  }
+  if(Date.now()-start>11000)throw Error(why)
+  await pause(380)
+ }
+}
+module.exports={switchAndRead,rowIdentity,proven,readCurrent}

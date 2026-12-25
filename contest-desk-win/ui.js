@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id)
 const key=location.hash.slice(1)||sessionStorage.getItem('desk')
 if(key){sessionStorage.setItem('desk',key);history.replaceState(null,'','/')}
 let state={},cfg={},headers=[],choice='yesterday',timer,working=false
-const options=['browser','url','archiveDir','aiConsent','sendImages','aiUrl','apiKey','model','clearKey','delay','allowedHosts','retries','days']
+const options=['browser','url','archiveDir','aiConsent','sendImages','aiUrl','apiKey','model','clearKey','delay','historyWait','allowedHosts','retries','days']
 const cloud=['feishuUrl','folderToken','appId','appSecret','mainSheet']
 const pickNames={staff:'左边员工行',customers:'“客户”标签',rows:'中间客户行',chat:'右边聊天区',yesterday:'昨天'}
 function message(s,err=false){
@@ -57,8 +57,11 @@ function draw(v){
  $('seen').textContent=r.seen;$('added').textContent=r.added;$('nothing').textContent=r.noFile
  $('same').textContent=r.duplicate+r.skipped
  $('materialInfo').hidden=!!r.quick||!r.date
- $('materialInfo').textContent=(r.employee||'正在识别员工')+'　·　已尝试 '+(r.tried||0)+' 位客户　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　未确认切换 '+r.unconfirmed+' 位':'')
- $('switchCheck').disabled=r.active
+ $('materialInfo').textContent=(r.employee||'正在识别员工')+'　·　已尝试 '+(r.tried||0)+' 位客户　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.trial?'试读，未上传':r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　未确认切换 '+r.unconfirmed+' 位':'')
+ $('tryCurrent').disabled=$('switchCheck').disabled=r.active
+ $('tryResult').hidden=!r.trial
+ $('tryResult').textContent=!r.trial?'':r.active?'试读当前客户，等候历史记录和附件加载。请勿操作芝麻，本次不上传。':v.preview?[v.preview.summary,...v.preview.records,...v.preview.warnings.slice(0,5),v.preview.records.length?'正式上传请选日期，点蓝色开始按钮。':''].filter(Boolean).join('\n'):'本次试读未完成，未上传。'
+
  $('switchReport').hidden=!r.quick
  $('switchReport').textContent=r.quick?(r.active?(r.employee?r.employee+' · ':'')+'只核对页面切换，不下载附件…':(r.employee?r.employee+' · ':'')+'试切换已确认 '+r.seen+' 位，未确认 '+r.unconfirmed+' 位。没有下载或上传文件。'+(r.failed?'请看下方跳过原因。':r.seen?'点蓝色按钮正式收集。':'没有可核对的客户。')):''
  $('start').hidden=$('open').disabled=r.active
@@ -66,15 +69,15 @@ function draw(v){
  $('pause').textContent=r.paused?'继续':'暂停'
  $('open').textContent=v.open&&!r.active?'回到芝麻':'打开芝麻'
  $('start').textContent=v.cloud?'开始收集并上传':'开始收集到本机'
- $('info').textContent=r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，未完成 '+r.failed+' 条'):(v.open?'登录后点开一个客户，再点“开始收集”。':'首次使用请先点“打开芝麻”。')
- $('retry').hidden=r.active||r.quick||!(r.failed||v.pending.length)
+ $('info').textContent=r.trial?(r.active?v.logs.at(-1)||'正在试读':'') :r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，未完成 '+r.failed+' 条'):(v.open?'登录后点开一个客户，再点“开始收集”。':'首次使用请先点“打开芝麻”。')
+ $('retry').hidden=r.active||r.quick||r.trial||!(r.failed||v.pending.length)
  $('fix').hidden=r.active||!r.failed
  $('logs').textContent=v.logs.slice().reverse().join('\n')
  $('history').textContent=v.reports.slice(0,14).map(x=>x.stamp+'　咨询日 '+x.date+'　'+x.phase+'　已读 '+x.seen+'　新增 '+x.added+'　失败 '+x.failed).join('\n')||'暂无历史记录'
  if(r.failed&&!r.active){
   $('error').hidden=false
   $('error').textContent=r.lastError||'部分记录没有读全，请查看详细记录。'
- }else if(r.active)$('error').hidden=true
+ }else $('error').hidden=true
 }
 const refresh=async()=>draw(await api('status'))
 function repair(){
@@ -96,6 +99,11 @@ async function go(b){
   }
   switch(b.id){
    case 'open':$('error').hidden=true;message('正在打开芝麻，请稍候…');message(await api('open'));break
+   case 'tryCurrent':{
+    if(!state.open)throw Error('请先点“打开芝麻”，在中间点开一位有比赛文件的客户')
+    $('error').hidden=true
+    message(await api('preview'));break
+   }
    case 'switchCheck':{
     if(!state.open)throw Error('请先点击“打开芝麻”，点开一名有聊天的客户，再回来试切换')
     const from=$('from').value

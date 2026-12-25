@@ -19,10 +19,10 @@ if(Test-Path $nodeLicense){Copy-Item $nodeLicense "$app\NODE-LICENSE.txt"}else{
  $ver=node -v
  Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$ver/LICENSE" -OutFile "$app\NODE-LICENSE.txt"
 }
-Copy-Item -Path server.js,layout.js,conversation.js,panel.js,materials.js,history.js,needs.js,staff.js,local.js,date-filter.js,engine.js,collector.js,feishu.js,analyzer.js,index.html,ui.js,package.json,package-lock.json -Destination $app
+Copy-Item -Path server.js,layout.js,conversation.js,panel.js,preview.js,materials.js,history.js,needs.js,staff.js,local.js,date-filter.js,engine.js,collector.js,feishu.js,analyzer.js,index.html,ui.js,package.json,package-lock.json -Destination $app
 Copy-Item node_modules "$app\node_modules" -Recurse
 Copy-Item README.md "$dest\使用说明.txt"
-$cases=@('browser','integration','switch','round','history','layers','staff','needs','layout','date-filter','evidence','local','schedule','logic','feishu','ai','material')
+$cases=@('browser','integration','switch','round','history','slowhistory','guard','preview','download','current','layers','staff','needs','layout','date-filter','evidence','local','schedule','logic','feishu','ai','material')
 $results=$cases | ForEach-Object -Parallel {
   $name=$_
   Set-Location $using:work

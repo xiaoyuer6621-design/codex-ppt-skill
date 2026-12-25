@@ -7,7 +7,7 @@ function rightSide(row,oldPath){
  if(typeof oldPath==='object')oldPath=oldPath?.key
  // A mounted but transparent previous conversation still has a bounding box.
  const visible=n=>{
-  if(!n?.isConnected||!n.getClientRects().length||n.closest('[hidden],[inert],[aria-hidden=true]'))return false
+  if(!n?.isConnected||!n.getClientRects().length||n.closest('[hidden]'))return false
   if(n.checkVisibility&&!n.checkVisibility({opacityProperty:true,visibilityProperty:true,checkOpacity:true,checkVisibilityCSS:true}))return false
   for(let p=n;p;p=p.parentElement){
    const st=getComputedStyle(p)
@@ -16,8 +16,17 @@ function rightSide(row,oldPath){
   return true
  }
  const doc=row.ownerDocument
- const width=doc.documentElement.clientWidth,height=doc.documentElement.clientHeight
- const cut=r.right-18
+ const width=doc.defaultView?.innerWidth||doc.documentElement.clientWidth||doc.body.clientWidth
+ const height=doc.defaultView?.innerHeight||doc.documentElement.clientHeight||doc.body.clientHeight
+ // A selected row can extend behind a neighbouring pane, e.g. a clipped nickname.
+ let right=r.right
+ for(let p=row.parentElement;p&&p!==doc.body;p=p.parentElement){
+  const q=rect(p)
+  if(q.width>=90&&q.right>r.left+65&&/auto|scroll|hidden|clip|overlay/.test(getComputedStyle(p).overflowX))right=Math.min(right,q.right)
+ }
+ let cut=Math.min(right-24,r.left+width*.29)
+ const minLeft=Math.max(0,r.left+Math.min(70,r.width*.32))
+
  function foreground(n,q){
   const x=Math.max(q.left,0),y=Math.max(q.top,0)
   const w=Math.min(q.right,width)-x,h=Math.min(q.bottom,height)-y
@@ -48,16 +57,26 @@ function rightSide(row,oldPath){
   const s=(t.textContent||'').trim()
   if(!/^(消息|图片|语音|文件|视频|音视频通话)$/.test(s)||!visible(t))continue
   const q=rect(t)
-  if(q.left>=cut&&q.width<150&&q.height<68&&q.top>=0&&q.top<height*.65)tabs.push({s,q})
+  if(q.left>=minLeft&&q.width<150&&q.height<68&&q.top>=0&&q.top<height*.65)tabs.push({s,q})
  }
  const bar=tabs.find(t=>t.s==='消息'&&tabs.some(u=>u.s!=='消息'&&Math.abs(u.q.top-t.q.top)<18))
- if(bar)top=bar.q.top
+ if(bar){top=bar.q.top;cut=Math.max(minLeft,Math.min(cut,bar.q.left-100))}
+ // A visible conversation header gives an independent column boundary, even if
+ // the middle row has a misleading scrollWidth or the outer page is zoomed.
+ for(const el of doc.querySelectorAll('header,div,section,span,h3,h4')){
+  if(el.childElementCount>18||el.contains(row)||el.closest('nav,footer')||!visible(el))continue
+  const q=rect(el)
+  if(q.left<minLeft||q.height>98||q.top<0||q.top>(bar?top+10:height*.40))continue
+  const label=el.innerText||''
+  if(label.length<=260&&/与.{1,110}的聊天/.test(label.replace(/\s/g,'')))cut=Math.max(minLeft,Math.min(cut,q.left-50))
+ }
+
  const check=n=>{
    if(!n||checked.has(n)||!visible(n))return
    checked.add(n)
    if(n.contains(row)||row.contains(n)||n.matches('body,html,nav,header,footer,script,style,aside,button,input,img,video,a,textarea,iframe,[contenteditable=true]'))return
    const q=rect(n)
-   if(q.left<cut||q.right>width+40||q.width<Math.min(220,(width-cut)*.48)||q.height<48||q.top<top-6||q.top>=height-22||q.bottom<top+40)return
+   if(q.left<Math.min(cut,minLeft+70)||q.width<Math.min(190,(width-cut)*.46)||q.height<46||q.top<top-15||q.top>=height-22||q.bottom<top+38||q.left>=width-65||q.right<Math.max(minLeft,width*.55))return
    if(n.querySelector('textarea,input[type=password],[contenteditable=true]'))return
    const st=getComputedStyle(n),scroll=/auto|scroll|overlay/.test(st.overflowY)
    const overflow=n.scrollHeight>n.clientHeight+2
@@ -68,14 +87,14 @@ function rightSide(row,oldPath){
    if(!scroll&&!clipped&&n!==old&&!large&&(!semantic||q.bottom>height+10))return
    if(/search|popover|tooltip|sidebar|left-list|customer-list|modal-mask/i.test(cls))return
    const front=foreground(n,q)
-   if(!front)return
    const body=n.innerText||''
    const times=(body.match(/\d{1,2}:\d{2}/g)||[]).length
    const pics=[...n.querySelectorAll('img,canvas,a[download]')].some(el=>rect(el).width>56&&!el.closest('[class*="avatar" i]')&&visible(el))
    const msg=!!n.querySelector('[data-message-id],[data-msg-id],[class*="bubble" i]')||/\.(?:docx?|pdf|xlsx?|pptx?|zip)(?:\s|$)/i.test(body)
    if(!scroll&&!clipped&&n!==old&&!times&&!pics&&!msg)return
    if(q.height<95&&!times&&!msg&&!pics&&n!==old)return
-   const score=front*1.6+(n===old?(pinned&&(times||pics||msg)?22:1):0)+(scroll?5:0)+((scroll||clipped)&&overflow?6:0)+(semantic?2:0)+
+   if(!front&&!times&&!pics&&!msg)return
+   const score=(front?9+front*1.7:-6)+(q.left>=cut?5:0)+(q.right>width*.78?3:0)+(n===old?(pinned&&(times||pics||msg)?22:1):0)+(scroll?5:0)+((scroll||clipped)&&overflow?6:0)+(semantic?2:0)+
      (times?12+Math.min(5,times):0)+(pics?7:0)+(msg?6:0)+Math.min(q.height/100,5)+Math.min(q.width/140,5)
      -Math.min(9,Math.max(0,q.top-top-46)/24)
    items.push({n,score,hasMessages:!!(times||pics||msg),hasScroll:scroll||clipped})
@@ -87,13 +106,14 @@ function rightSide(row,oldPath){
   for(const hit of doc.elementsFromPoint(x,y))for(let t=hit;t&&!t.contains(row)&&!checked.has(t);t=t.parentElement)check(t)
  }
  for(const n of doc.querySelectorAll('div,section,ul,ol,main,article,[role=log]')){
-  if(!checked.has(n)&&rect(n).left>=cut&&rect(n).width>150)check(n)
+  if(!checked.has(n)&&rect(n).left>=minLeft&&rect(n).width>140)check(n)
  }
  for(const p of items){
   if(items.some(a=>a!==p&&p.n.contains(a.n)&&a.score>=p.score-12&&rect(a.n).height>rect(p.n).height*.6&&a.n.scrollHeight>a.n.clientHeight+1&&/scroll|auto/.test(getComputedStyle(a.n).overflowY)))p.score-=14
   if(items.some(a=>a!==p&&p.n.contains(a.n)&&a.hasMessages&&a.hasScroll&&rect(a.n).width>=rect(p.n).width*.70&&rect(a.n).height>rect(p.n).height*.62))p.score-=17
  }
- const reliable=items.some(a=>a.hasMessages)?items.filter(a=>a.hasMessages):items
+ const messages=items.filter(a=>a.hasMessages)
+ const reliable=messages.length?messages:items
  const target=reliable.sort((a,b)=>b.score-a.score)[0]?.n
  return target?path(target):''
 }
@@ -101,11 +121,21 @@ function describeRow(row){
  if(!row?.isConnected)return null
  const keys=['data-customer-id','data-client-id','data-contact-id','data-external-userid']
  const act=a=>!!a&&(/(?:^|[\s_-])(?:active|selected|current|checked|chosen|on)(?:[\s_-]|$)/i.test(String(a.className||''))||a.matches('[aria-selected=true],[aria-current=true],[data-selected=true]'))
- const selected=act(row)
+ const selected=act(row)||!!row.querySelector('[aria-selected=true],[data-selected=true],.item-selected,.is-current')
  const other=!selected&&[...(row.parentElement?.children||[])].some(a=>a.localName===row.localName&&act(a))
  const text=(row.innerText||'').trim().split('\n').map(s=>s.trim()).filter(Boolean)
  const nameel=row.querySelector('[class*="nickname" i],[class*="user-name" i],[class*="customer-name" i],[class*="username" i]')
  const first=text.find(s=>!/^(\d{1,2}:\d\d|昨天|刚刚|\d+[分小][钟时]前|新|未读)$/.test(s))||''
- return {names:[nameel?.title,nameel?.innerText,first,first==='新'?text[1]:''].filter(Boolean),ids:keys.map(k=>[k,row.getAttribute(k)]),selected,other,right:row.getBoundingClientRect().right}
+ const r=row.getBoundingClientRect(),doc=row.ownerDocument
+ let right=r.right
+ for(let p=row.parentElement;p&&p!==doc.body;p=p.parentElement){
+  const q=p.getBoundingClientRect()
+  if(q.width>=90&&q.right>r.left+65&&/auto|scroll|hidden|clip|overlay/.test(getComputedStyle(p).overflowX))right=Math.min(right,q.right)
+ }
+ const account=text.slice(0,3).find(x=>/[@＠](?:微信|企业微信|微信用户|外部联系人)/.test(x))
+ const title=[...row.querySelectorAll('span[title],div[title]')].find(x=>x.title&&x.innerText?.trim().length>=2&&x.title.startsWith(x.innerText.trim().replace(/(?:\.{2,}|…+)$/,'')))
+ const names=[nameel?.title,nameel?.innerText,first,account,title?.title].filter(Boolean)
+ return {names,ids:keys.map(k=>[k,row.getAttribute(k)]),selected,other,left:r.left,right,width:r.width}
+
 }
 module.exports={rightSide,describeRow}

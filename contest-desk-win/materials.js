@@ -43,62 +43,151 @@ async function expand(rec,log=()=>{}){
  }
  return {...rec,files:out,warnings:[...warnings]}
 }
-// Use only a button explicitly labelled "Download" inside an individual file card.
-// Never click arbitrary message links, document previews or the global export menu.
-function cardInfo(el){
- if(el.closest('[hidden],[aria-hidden=true],[inert]')||el.checkVisibility&&!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))return null
- const label=(el.getAttribute('aria-label')||el.title||el.innerText||'').trim()
- if(!/^(?:下载|下载文件|下载附件|保存到本机|下载原文件|下载原件|立即下载)$/.test(label)||
- el.closest('a[href]:not([href="#"]),form,header,footer,nav,[aria-disabled=true],[contenteditable=true]')||el.matches('[disabled]'))return null
- for(let q=el.parentElement,i=0;q&&i<4;q=q.parentElement,i++){
-  const box=q.getBoundingClientRect(),txt=q.innerText||''
-  if(box.height>245||txt.length>350||/转发|导出聊天|删除|收款|付款|转账|批量|下载中心|打开链接|[收付]据|报价|发票|身份证|通讯录|报名表|个人简历|二维码/.test(txt))return null
-  const hits=txt.match(/[^\r\n\\/:*?"<>|]{1,130}\.(?:docx?|pdf|pptx|xlsx|zip|txt|jpe?g|webp|png)\b/gi)
-  if(hits?.length===1&&!q.querySelector('input,textarea,a[download]'))return hits[0].trim()
+// Only native same-origin download anchors or explicitly labelled file controls.
+// Accessibility attributes on a containing desktop shell do not establish whether
+// a card is visible. Validate its real geometry and hit target within this chat.
+function cardInfo(el,{root,hover}){
+ if(!root?.contains(el)||el===root||el.closest('[hidden],[inert],form,header,footer,nav,[aria-disabled=true],[contenteditable=true],[disabled],[target],input,textarea,[href^="javascript:"]'))return null
+ const anchor=el.closest('a[href]')
+ const match=/^(?:下载|下载文件|文件下载|下载附件|附件下载|保存到本机|下载原文件|下载原件|立即下载|下载原图|下载到本地|download)$/i
+ const sensitive=/转发|导出聊天|删除|收款|付款|转账|支付|批量|下载中心|打开链接|收据|报价|发票|身份证|通讯录|报名表|个人简历|二维码|银行|参赛名单|信息表/
+ const file=/^[^\x00-\x1f\x7f\\/:*?"<>|\u202a-\u202e\u2066-\u2069]{1,160}\.(?:docx?|pdf|pptx|xlsx|zip|txt|jpe?g|webp|png)$/i
+ let href='',pathName=''
+ if(anchor&&anchor.getAttribute('href')!=='#'){
+  if(!anchor.hasAttribute('download')||anchor!==el)return null
+  try{
+   const u=new URL(anchor.href)
+   if(u.username||u.password||u.origin!==location.origin||!['https:','http:','blob:'].includes(u.protocol)||!anchor.getAttribute('href').trim())return null
+   href=u.href
+   pathName=decodeURIComponent(u.pathname.split('/').pop()||'')
+   if(sensitive.test(pathName))return null
+  }catch{return null}
+ }
+ const label=[el.getAttribute('aria-label'),el.title,el.textContent].filter(Boolean).map(t=>t.trim())
+ if(!href&&!hover&&!label.some(x=>match.test(x)))return null
+ if(label.some(t=>sensitive.test(t)))return null
+ const container=el.closest('[data-filename],[data-file-name],.file-card,.file-message,[class*="file-item" i],[class*="fileCard"],[class*="file-wrap" i]')
+ const box=root.getBoundingClientRect()
+ function check(n){
+  if(n.checkVisibility&&!n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))return false
+  const b=n.getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2
+  if(!b.width||!b.height||x<=box.left||x>=box.right||y<=box.top||y>=box.bottom)return false
+  const node=n.ownerDocument.elementFromPoint(x,y)
+  return !!node&&n.contains(node)&&!node.closest('form,textarea,[contenteditable=true]')&&(!node.closest('a[href]')||hover||node.closest('a[href]')===anchor)
+ }
+ if(!check(el))return null
+ const clean=v=>String(v||'').normalize('NFKC').trim()
+ const names=new Set()
+ function name(raw){
+  const t=clean(raw)
+  if(file.test(t)&&!/(?:\.\.\.|…)/.test(t)&&!sensitive.test(t))names.add(t)
+ }
+ for(let q=el,i=0;q&&q!==root&&i<5;q=q.parentElement,i++){
+  const b=q.getBoundingClientRect()
+  const txt=q.innerText||q.textContent||''
+  if(b.height>275||txt.length>420||sensitive.test(txt)||q.querySelector('input,textarea,[contenteditable=true]'))return null
+  for(const n of [q,...q.querySelectorAll('[data-filename],[data-file-name],[title],[download],[aria-label],.filename,.file-name')]){
+   for(const attr of ['download','data-filename','data-file-name','title','aria-label']){
+    const v=n.getAttribute(attr)
+    if(v&&sensitive.test(v))return null
+    name(v)
+   }
+  }
+  if(!names.size){
+   const walker=q.ownerDocument.createTreeWalker(q,NodeFilter.SHOW_TEXT)
+   for(let n=walker.nextNode();n;n=walker.nextNode()){
+    if(!n.parentElement.closest('script,style'))for(const v of n.textContent.split(/[\r\n]+/))name(v)
+   }
+  }
+  if(!names.size&&href&&pathName)name(pathName)
+  if(names.size>1)return null
+  if(names.size===1&&(!container||q===container||!root.contains(container))){
+   const filename=[...names][0]
+   if(href&&anchor.download&&clean(anchor.download)!==filename)return null
+   return {name:filename,href}
+  }
  }
  return null
 }
-async function readCards(b,chat,files,warnings,seen){
- const candidates=chat.locator('button,[role=button],a:not([href]),[aria-label*="下载"],[title*="下载"],span:text-is("下载"),div:text-is("下载")')
- const count=Math.min(60,await candidates.count())
+const controls='a[download][href],button,[role=button],a:not([href]),a[href="#"],[aria-label*="下载"],[title*="下载"],span:text-is("下载"),div:text-is("下载")'
+async function readCards(b,chat,files,warnings,seen,refresh){
  const checked=seen||new Set()
- for(let i=0;i<count&&files.length<24;i++){
-  await b.gate()
-  const el=candidates.nth(i)
-  if(!await el.isVisible().catch(()=>false))continue
-  if(seen){
-   const [box,area]=await Promise.all([el.boundingBox({timeout:850}).catch(()=>null),chat.boundingBox({timeout:850}).catch(()=>null)])
-   if(!box||!area||box.y+box.height<=area.y||box.y>=area.y+area.height)continue
+ checked.urls??=new Set()
+ checked.hovered??=new Set()
+ const root=await chat.elementHandle({timeout:1400}).catch(()=>null)
+ if(!root)return checked.size
+ const verify=async()=>{
+  if(!refresh)return
+  if(!await refresh()){
+   const e=Error('下载附件时无法确认当前客户，已丢弃本次内容');e.historyFailure=true;throw e
   }
-  const name=await el.evaluate(cardInfo,undefined,{timeout:1200}).catch(()=>null)
-  if(!name||privateName.test(name)||checked.has(name))continue
-  checked.add(name)
-  if(checked.size>12){warnings.push('文件卡片超出本次读取限额');break}
-  const ext=extname(name).toLowerCase()
-  let d
-  try{
-   if(await el.evaluate(cardInfo)!==name)throw Error('changed')
-   const event=b.p.waitForEvent('download',{timeout:5500}).catch(()=>null)
-   await el.click({timeout:3000})
-   d=await event
-   if(!d)throw Error('no file')
-   const actual=basename(d.suggestedFilename()).normalize('NFKC')
-   if(extname(actual).toLowerCase()!==ext||actual.toLowerCase()!==name.normalize('NFKC').toLowerCase()||privateName.test(actual))throw Error('name')
-   const timeout=setTimeout(()=>d.cancel().catch(()=>{}),20000)
-   try{
-    const stream=await d.createReadStream(),chunks=[]
-    let bytes=0
-    for await(const chunk of stream){
-     if((bytes+=chunk.length)>16*MB){stream.destroy();throw Error('limit')}
-     chunks.push(chunk)
-    }
-    const buffer=Buffer.concat(chunks)
-    if(!bytes||/^\s*(?:<!doctype|<html|<script|<svg)/i.test(buffer.toString('utf8',0,160))||files.reduce((n,x)=>n+x.buffer.length,bytes)>36*MB)throw Error('bad')
-    if(!files.some(x=>x.buffer.equals(buffer)))files.push({name:'文件卡片'+(files.length+1)+ext,buffer})
-   }finally{clearTimeout(timeout)}
-  }catch{warnings.push('文件卡片下载失败或文件名不符，未上传该附件')}
-  finally{if(d)await d.delete().catch(()=>{})}
  }
- return checked.size
+ const info=(node,hover=false)=>node.evaluate(cardInfo,{root,hover},{timeout:1050}).catch(()=>null)
+ const process=async candidates=>{
+  const max=Math.min(72,await candidates.count())
+  for(let i=0;i<max&&files.length<24;i++){
+   await b.gate()
+   const el=candidates.nth(i)
+   const found=await info(el)
+   if(!found||privateName.test(found.name))continue
+   const {name,href}=found
+   const key=href||name
+   if(checked.has(key)||checked.has(name)||checked.urls.has(href))continue
+   if(checked.size>=12){warnings.push('文件卡片超出本次读取限额');return}
+   await verify()
+   const again=await info(el)
+   if(!again||again.name!==name||again.href!==href)continue
+   checked.add(key)
+   const ext=extname(name).toLowerCase()
+   let d,buffer
+   try{
+    const event=b.p.waitForEvent('download',{timeout:11000}).catch(()=>null)
+    await el.click({timeout:2300})
+    d=await event
+    if(!d)throw Error('download')
+    const timeout=setTimeout(()=>d.cancel().catch(()=>{}),20000)
+    try{
+     const actual=d.suggestedFilename().normalize('NFKC')
+     if(href&&d.url()!==href||basename(actual)!==actual||actual.toLowerCase()!==name.toLowerCase()||extname(actual).toLowerCase()!==ext||privateName.test(actual)||(ext!=='.zip'&&!allowed.test(actual)))throw Error('name')
+     const stream=await d.createReadStream(),chunks=[]
+     let bytes=0
+     for await(const chunk of stream){
+      if((bytes+=chunk.length)>16*MB){stream.destroy();throw Error('limit')}
+      chunks.push(chunk)
+     }
+     const raw=Buffer.concat(chunks)
+     if(!bytes||/^\s*(?:<!doctype|<html|<script|<svg)/i.test(raw.toString('utf8',0,160))||files.reduce((n,x)=>n+x.buffer.length,bytes)>36*MB)throw Error('bad')
+     buffer=raw
+    }finally{clearTimeout(timeout)}
+   }catch(err){
+    if(err.historyFailure)throw err
+    if(d)await d.cancel().catch(()=>{})
+    warnings.push('文件卡片下载失败或文件名不符，未上传该附件')
+   }finally{if(d)await d.delete().catch(()=>{})}
+   await verify()
+   if(!buffer)continue
+   if(href)checked.urls.add(href)
+   checked.addedNames??=new Set()
+   checked.addedNames.add(name)
+   if(!files.some(x=>x.buffer.equals(buffer))){files.push({name:'文件卡片'+(files.length+1)+ext,buffer});b.log?.('已下载 '+ext.slice(1).toUpperCase()+' 文件，待核实内容')}
+  }
+ }
+ try{
+  await process(chat.locator(controls))
+  // File attachments with controls mounted only while hovering.
+  const cards=chat.locator('.file-card,.file-message,[class*="file-item" i],[class*="fileCard"],[class*="file-wrap" i],[data-filename],[data-file-name]')
+  for(let j=0,max=Math.min(48,await cards.count());j<max&&checked.size<12&&checked.hovered.size<16;j++){
+   const card=cards.nth(j)
+   const data=await info(card,true)
+   if(!data||checked.has(data.name)||checked.addedNames?.has(data.name)||checked.hovered.has(data.name)||privateName.test(data.name))continue
+   checked.hovered.add(data.name)
+   await b.gate()
+   await verify()
+   if(!await card.hover({timeout:900}).then(()=>true,()=>false))continue
+   await new Promise(resolve=>setTimeout(resolve,260))
+   await process(card.locator(controls))
+  }
+  return checked.size
+ }finally{await root.dispose().catch(()=>{})}
 }
 module.exports={expand,readCards}

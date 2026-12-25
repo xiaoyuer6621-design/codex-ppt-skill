@@ -15,7 +15,7 @@ function secret(encoded,seal){
  if(p.status!==0||!p.stdout.trim())fail('Windows 无法读取本机设置，请切换回原 Windows 用户')
  return seal?p.stdout.trim():Buffer.from(p.stdout.trim(),'base64').toString()
 }
-const defaults={cloud:false,edition:2,url:'',browser:'msedge',allowedHosts:'',selectors:{},delay:900,feishuUrl:'',appId:'',appSecret:'',folderToken:'',mainSheet:'',mapping:{},model:'',aiUrl:'https://api.openai.com/v1',apiKey:'',time:'01:00',startup:false,auto:false,sendImages:false,aiConsent:false,upload:false,keepFiles:true,archiveDir:path.join(home,'资料'),days:90,retries:2}
+const defaults={cloud:false,edition:2,url:'',browser:'msedge',allowedHosts:'',selectors:{},delay:900,historyWait:8,feishuUrl:'',appId:'',appSecret:'',folderToken:'',mainSheet:'',mapping:{},model:'',aiUrl:'https://api.openai.com/v1',apiKey:'',time:'01:00',startup:false,auto:false,sendImages:false,aiConsent:false,upload:false,keepFiles:true,archiveDir:path.join(home,'资料'),days:90,retries:2}
 const settings=db.get('settings','')
 let cfg={...defaults,...(settings?JSON.parse(secret(settings,false)):{})}
 if(settings){const old=JSON.parse(secret(settings,false));if(!old.edition){cfg.cloud=!!(old.upload&&old.folderToken&&old.appId&&old.appSecret&&old.feishuUrl);cfg.auto=false;db.set('queue',db.get('queue',[]).map(q=>({...q,manual:false})));db.set('settings',secret(JSON.stringify(cfg),true))}}
@@ -66,7 +66,7 @@ function persist(p){
  if(c.appId!==cfg.appId&&cfg.appSecret&&!p.appSecret)fail('更换飞书应用时请重新输入对应的密钥')
  if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(c.time))fail('请选择运行时间')
  if(!['msedge','chrome'].includes(c.browser))fail('请选择 Edge 或 Chrome')
- for(const [k,min,max] of [['days',1,3650],['delay',450,12000],['retries',0,5]])if(!Number.isInteger(c[k])||c[k]<min||c[k]>max)fail('检查保留天数、等待时间或重试次数')
+ for(const [k,min,max] of [['days',1,3650],['delay',450,12000],['historyWait',5,30],['retries',0,5]])if(!Number.isInteger(c[k])||c[k]<min||c[k]>max)fail('检查保留天数、等待时间或重试次数')
  c.keepFiles=true;c.upload=c.cloud
  if(c.keepFiles&&(!path.isAbsolute(c.archiveDir)||c.archiveDir.startsWith('\\\\')))fail('归档目录应为本机绝对路径')
  if(c.auto)verifyConfig(c)
@@ -108,13 +108,16 @@ function saveReport(outcome){
  db.set('reports',[v,...db.get('reports',[])].slice(0,365))
 }
 const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|'+cfg.mainSheet+'|'+cfg.url.split('?')[0])+d
+function verifiedFiles(answer,rec){
+ return answer.records.filter(r=>r.比赛名称&&Array.isArray(r.fileIndexes)&&r.fileIndexes.length&&r.fileIndexes.every(i=>Number.isInteger(i)&&rec.files[i]?.buffer?.length&&/\.(docx?|xlsx|pptx|pdf|txt|jpeg|jpg|webp|png)$/i.test(rec.files[i].name)&&Array.isArray(r.fileEvidence)&&r.fileEvidence.some(v=>v.fileIndex===i&&v.title&&v.requirement)))
+}
 async function execute(date,kind){
- const quick=kind==='switchCheck',dry=quick||kind==='scan'||kind==='preview',small=dry||kind==='single'
+ const trial=kind==='preview',quick=kind==='switchCheck',dry=quick||kind==='scan'||kind==='preview',small=dry||kind==='single'
  run={active:true,paused:false,stop:false,date,phase:quick?'试切换中':dry?'试读中':'正在查看会话',...emptyStats()}
  preview=null
  const c=config(),f=c.cloud?new Feishu(c,log):new LocalBook(c,db)
- run.quick=quick
- run.destination=c.cloud?'飞书':'本机'
+ run.quick=quick;run.trial=trial
+ run.destination=trial?'试读':c.cloud?'飞书':'本机'
  if(c.cloud&&!dry){
   const upload=f.upload.bind(f)
   f.upload=async(bytes,name)=>{
@@ -130,10 +133,10 @@ async function execute(date,kind){
  let outcome='未完成',ok=false,initialized=false
  try{
    if(!dry)verifyConfig(c)
-   log('咨询日期 '+date+' · '+(dry?'只读':result))
+   log(trial?'只试读当前客户，在本机分析，不上传': '咨询日期 '+date+' · '+(dry?'只读':result))
    const b=session(),unique=new Set()
    b.onStaff=(name,n)=>{run.employee=name;run.staff=n}
-   for await(let rec of b.scan(date,quick?3:small?1:0,quick)){
+   for await(let rec of (trial?b.trial():b.scan(date,quick?3:small?1:0,quick))){
     await gate()
     if(rec.staffGap){run.gaps++;run.failed++;issue(rec.reason);continue}
     const customerLabel=(run.employee||'当前员工')+' · 第 '+rec.position+' 位客户'
@@ -150,6 +153,22 @@ async function execute(date,kind){
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
+    if(trial){
+      run.phase='正在本机分析'
+      const answer=await new LocalAnalyzer(c,log).analyze(rec)
+      await gate()
+      const verified=verifiedFiles(answer,rec)
+      enrich(verified,rec)
+      run.accepted=new Set(verified.flatMap(r=>r.fileIndexes)).size
+      const warnings=answer.warnings.filter(x=>!/未找到客户ID/.test(x))
+      if(!run.accepted){
+       if(warnings.length||rec.files.length)run.pendingFiles++
+       else run.noFile++
+      }
+      const records=verified.slice(0,8).map(row=>['比赛名称','需要制作的内容','必做及选做关系','客户实际委托内容','作品提交截止时间'].map(k=>row[k]&&!/^(未注明|待核实|不详)$/.test(row[k])?k+'　'+clean(row[k]):'').filter(Boolean).join('\n'))
+      preview={summary:'已核对当前对话的可见记录，取得 '+run.materials+' 份材料，核实比赛文件 '+run.accepted+' 份。本次未上传。',warnings,records}
+      log(preview.summary);run.finished++;continue
+    }
     if(dry){
       preview={summary:'首位客户已读取，发现 '+rec.files.length+' 个文件或图片。没有上传。',warnings:rec.warnings,records:[]}
       run.finished++;continue
@@ -176,7 +195,7 @@ async function execute(date,kind){
       }
       if(answer.records.length)engine.put(cacheKey,answer)
      }
-     const verified=answer.records.filter(r=>r.比赛名称&&Array.isArray(r.fileIndexes)&&r.fileIndexes.length&&r.fileIndexes.every(i=>Number.isInteger(i)&&rec.files[i]?.buffer?.length&&/\.(docx?|xlsx|pptx|pdf|txt|jpeg|jpg|webp|png)$/i.test(rec.files[i].name)&&Array.isArray(r.fileEvidence)&&r.fileEvidence.some(v=>v.fileIndex===i&&v.title&&v.requirement)))
+     const verified=verifiedFiles(answer,rec)
      if(verified.length){
       enrich(verified,rec)
       if(verified.some(r=>r.客户实际委托内容&&!/^(未注明|待核实|不详)$/.test(r.客户实际委托内容)))log(customerLabel+' · 已结合上下文核实客户委托')
@@ -217,11 +236,12 @@ async function execute(date,kind){
   }catch(e){outcome=run.stop?'已停止':'未完成';if(!run.stop){run.failed++;issue(e)}else log('已手动停止')}
  finally{
    await terminate()
-   if(!quick||run.stop)await close()
+   if(!quick&&!trial||run.stop)await close()
    else if(browser)browser.live=false
    run.phase=outcome;run.active=false;run.paused=false
    if(!dry)saveReport(outcome)
    if(quick)log('本次为切换检查，收集需点蓝色开始按钮')
+   else if(trial)log('试读结束。正式收集时请选好日期并点蓝色按钮')
    else notify(date+' '+outcome+'，查看 '+run.seen+' 位客户，新增 '+run.added+' 场，跳过 '+(run.noFile+run.skipped)+' 条')
  }
  return ok
@@ -262,7 +282,7 @@ async function command(p){
  if(op==='status')return status()
  if(op==='settings')return {cfg:mask(cfg),headers:headers[MAIN]}
  if(op==='pause'||op==='resume'||op==='stop'){
-   if(op==='stop'){run.stop=true;db.set('queue',[]);if(browser&&run.active)await close()}
+   if(op==='stop'){run.stop=true;if(!run.trial&&!run.quick)db.set('queue',[]);if(browser&&run.active)await close()}
    run.paused=op==='pause';return '指令已接收'
  }
  if(lock||run.active||current)fail('已有任务运行，请等待完成或先停止')
@@ -317,10 +337,11 @@ async function command(p){
     case 'init':await new Feishu(config(),log).init(headers);return '四张工作表及首行字段已准备好，原有其他工作表保留'
     case 'model':return await new Analyzer(config(),log).probe()
     case 'switchCheck':case 'scan':case 'preview':case 'single':
+      if(op==='preview'&&!browser?.ctx)fail('请先打开芝麻并点开一位客户')
       if(browser?.ctx)await identify()
       if(!cfg.url)fail('请先打开芝麻并登录')
       current=execute(isDate(p.from)&&p.from<=today()?p.from:offset(today(),-1),op).finally(()=>current=null)
-      return op==='switchCheck'?'正在试切换前 3 位，不下载、不上传':'已开始单客任务'
+      return op==='preview'?'正在试读当前客户，期间请勿操作芝麻。这次不会上传':op==='switchCheck'?'正在试切换前 3 位，不下载、不上传':'已开始单客任务'
     case 'refresh':{
        const eng=new Engine(config(),db,new Feishu(config(),log),log)
        await eng.init();await eng.refresh();return '已重新计算截止日期及咨询排名'
@@ -412,6 +433,8 @@ server.listen(0,'127.0.0.1',async()=>{
    })
    assert.match(shown,/未确认切换/);assert.doesNotMatch(shown,/91403/)
    assert.ok(await p.locator('#switchCheck').isVisible())
+   assert.ok(await p.locator('#tryCurrent').isVisible())
+   assert.equal((await api({op:'settings'})).value.cfg.historyWait,8)
    assert.deepEqual(err,[])
    await ctx.close()
    console.log('PASS desktop, encrypted settings, authenticated loopback, Edge UI, current date, history, cloud and save')
