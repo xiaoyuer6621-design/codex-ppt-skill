@@ -1,1 +1,1 @@
-43ef7f865f3d7d772d3485e04dd1a1db6adced64588902ba2d233109926a0f85  ContestDesk-Win64.zip
+4da954214f393e29de4ba26cd39edb9ffd4a541ef4158b6f6db1fd71fc2171c6  ContestDesk-Win64.zip
