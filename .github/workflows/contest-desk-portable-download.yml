@@ -43,7 +43,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git read-tree --empty
-          git -c core.autocrlf=false add --force -- .
+          git -c core.sparseCheckout=false -c core.autocrlf=false add --sparse --force -- .
           TREE=$(git write-tree)
           REV=$(git commit-tree "$TREE" -m "ContestDesk 2.0 Windows portable files only")
           echo "Standalone commit $REV"
