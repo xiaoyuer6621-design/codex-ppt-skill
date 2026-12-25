@@ -19,14 +19,23 @@ if(Test-Path $nodeLicense){Copy-Item $nodeLicense "$app\NODE-LICENSE.txt"}else{
  $ver=node -v
  Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$ver/LICENSE" -OutFile "$app\NODE-LICENSE.txt"
 }
-Copy-Item -Path server.js,layout.js,conversation.js,panel.js,materials.js,local.js,date-filter.js,engine.js,collector.js,feishu.js,analyzer.js,index.html,ui.js,package.json,package-lock.json -Destination $app
+Copy-Item -Path server.js,layout.js,conversation.js,panel.js,materials.js,history.js,needs.js,staff.js,local.js,date-filter.js,engine.js,collector.js,feishu.js,analyzer.js,index.html,ui.js,package.json,package-lock.json -Destination $app
 Copy-Item node_modules "$app\node_modules" -Recurse
 Copy-Item README.md "$dest\使用说明.txt"
-$issues=@()
-foreach ($file in 'layout','date-filter','evidence','local','integration','schedule','logic','browser','feishu','ai','switch','round','material'){
-  try {Check-Node "tests/$file.cjs"}catch{$issues+=$file}
+$cases=@('browser','integration','switch','round','history','layers','staff','needs','layout','date-filter','evidence','local','schedule','logic','feishu','ai','material')
+$results=$cases | ForEach-Object -Parallel {
+  $name=$_
+  Set-Location $using:work
+  $output=& node --no-warnings ("tests/"+$name+".cjs") 2>&1
+  $code=$LASTEXITCODE
+  [PSCustomObject]@{Name=$name;Code=$code;Log=($output | Out-String)}
+} -ThrottleLimit 3
+foreach($item in $results) {
+ Write-Host ("Test "+$item.Name+" exit "+$item.Code)
+ Write-Host $item.Log
 }
-if($issues.Count -gt 0){throw "Failed checks - $issues"}
+$issues=@($results | Where-Object { $_.Code -ne 0 } | ForEach-Object { $_.Name })
+if($results.Count -ne $cases.Count -or $issues.Count -gt 0){throw "Failed checks - $issues"}
 Remove-Item Env:CONTEST_TEST
 function Test-Desktop([string]$loc) {
   $file=Join-Path $loc 'ContestDesk.exe'

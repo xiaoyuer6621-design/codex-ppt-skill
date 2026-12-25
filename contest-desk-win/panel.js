@@ -3,10 +3,32 @@
 function rightSide(row,oldPath){
  const rect=n=>n.getBoundingClientRect()
  const r=rect(row)
- const visible=n=>n&&n.isConnected&&n.getClientRects().length>0&&getComputedStyle(n).visibility!=='hidden'
+ const pinned=typeof oldPath==='object'&&oldPath?.pin
+ if(typeof oldPath==='object')oldPath=oldPath?.key
+ // A mounted but transparent previous conversation still has a bounding box.
+ const visible=n=>{
+  if(!n?.isConnected||!n.getClientRects().length||n.closest('[hidden],[inert],[aria-hidden=true]'))return false
+  if(n.checkVisibility&&!n.checkVisibility({opacityProperty:true,visibilityProperty:true,checkOpacity:true,checkVisibilityCSS:true}))return false
+  for(let p=n;p;p=p.parentElement){
+   const st=getComputedStyle(p)
+   if(st.display==='none'||st.visibility==='hidden'||Number(st.opacity)<.1)return false
+  }
+  return true
+ }
  const doc=row.ownerDocument
  const width=doc.documentElement.clientWidth,height=doc.documentElement.clientHeight
- const cut=r.right-10
+ const cut=r.right-18
+ function foreground(n,q){
+  const x=Math.max(q.left,0),y=Math.max(q.top,0)
+  const w=Math.min(q.right,width)-x,h=Math.min(q.bottom,height)-y
+  if(w<64||h<32)return 0
+  let seen=0
+  for(const [sx,sy] of [[.18,.18],[.79,.19],[.5,.47],[.18,.8],[.79,.78]]){
+   const t=doc.elementFromPoint(x+w*sx,y+h*sy)
+   if(t&&n.contains(t))seen++
+  }
+  return seen
+ }
  const path=e=>{
   const steps=[]
   for(;e&&e!==doc.documentElement;e=e.parentElement){
@@ -42,18 +64,21 @@ function rightSide(row,oldPath){
    const clipped=st.overflowY==='hidden'&&overflow
    const cls=String(n.className)
    const semantic=/chat|message|msg|session|history|record|dialog|scroll|talk/i.test(cls)
-   if(!scroll&&!clipped&&n!==old&&(!semantic||q.bottom>height+10))return
+   const large=q.width>=(width-cut)*.53&&q.height>=(height-top)*.34&&q.bottom<=height+24
+   if(!scroll&&!clipped&&n!==old&&!large&&(!semantic||q.bottom>height+10))return
    if(/search|popover|tooltip|sidebar|left-list|customer-list|modal-mask/i.test(cls))return
+   const front=foreground(n,q)
+   if(!front)return
    const body=n.innerText||''
    const times=(body.match(/\d{1,2}:\d{2}/g)||[]).length
-   const pics=[...n.querySelectorAll('img,canvas,a[download]')].some(el=>rect(el).width>56&&!el.closest('[class*="avatar" i]'))
+   const pics=[...n.querySelectorAll('img,canvas,a[download]')].some(el=>rect(el).width>56&&!el.closest('[class*="avatar" i]')&&visible(el))
    const msg=!!n.querySelector('[data-message-id],[data-msg-id],[class*="bubble" i]')||/\.(?:docx?|pdf|xlsx?|pptx?|zip)(?:\s|$)/i.test(body)
    if(!scroll&&!clipped&&n!==old&&!times&&!pics&&!msg)return
    if(q.height<95&&!times&&!msg&&!pics&&n!==old)return
-   const score=(n===old?3:0)+(scroll?5:0)+((scroll||clipped)&&overflow?6:0)+(semantic?2:0)+
+   const score=front*1.6+(n===old?(pinned&&(times||pics||msg)?22:1):0)+(scroll?5:0)+((scroll||clipped)&&overflow?6:0)+(semantic?2:0)+
      (times?12+Math.min(5,times):0)+(pics?7:0)+(msg?6:0)+Math.min(q.height/100,5)+Math.min(q.width/140,5)
      -Math.min(9,Math.max(0,q.top-top-46)/24)
-   items.push({n,score})
+   items.push({n,score,hasMessages:!!(times||pics||msg),hasScroll:scroll||clipped})
  }
  check(old)
  // Visible points work even on pages without namespaced CSS classes.
@@ -66,8 +91,10 @@ function rightSide(row,oldPath){
  }
  for(const p of items){
   if(items.some(a=>a!==p&&p.n.contains(a.n)&&a.score>=p.score-12&&rect(a.n).height>rect(p.n).height*.6&&a.n.scrollHeight>a.n.clientHeight+1&&/scroll|auto/.test(getComputedStyle(a.n).overflowY)))p.score-=14
+  if(items.some(a=>a!==p&&p.n.contains(a.n)&&a.hasMessages&&a.hasScroll&&rect(a.n).width>=rect(p.n).width*.70&&rect(a.n).height>rect(p.n).height*.62))p.score-=17
  }
- const target=items.sort((a,b)=>b.score-a.score)[0]?.n
+ const reliable=items.some(a=>a.hasMessages)?items.filter(a=>a.hasMessages):items
+ const target=reliable.sort((a,b)=>b.score-a.score)[0]?.n
  return target?path(target):''
 }
 function describeRow(row){

@@ -56,8 +56,17 @@ function remember(el){
 }
 function observe(el,row){
  if(!el.isConnected||el.matches('body,html'))return null
+ const shown=n=>n?.isConnected&&n.getClientRects().length&&!n.closest('[hidden],[inert],[aria-hidden=true]')&&
+  (!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))
+ if(!shown(el))return null
  const box=el.getBoundingClientRect()
  if(box.width<65||box.height<32||!el.getClientRects().length)return null
+ if(row.checkFront){
+  if(box.left<row.right-36)return null
+  const d=el.ownerDocument,left=Math.max(0,box.left),top=Math.max(0,box.top)
+  const w=Math.min(box.right,d.documentElement.clientWidth)-left,h=Math.min(box.bottom,d.documentElement.clientHeight)-top
+  if(w<64||h<32||![[.18,.18],[.79,.19],[.5,.47],[.18,.8],[.79,.78]].some(([x,y])=>el.contains(d.elementFromPoint(left+w*x,top+h*y))))return null
+ }
  const normal=t=>String(t||'').normalize('NFKC').replace(/[\s\u200b-\u200f\ufeff]/g,'').replace(/[@＠](微信|企业微信|微信用户|外部联系人).*$/,'').replace(/\.{2,}$/,'').toLowerCase()
  let sameId=false,wrongId=false
  for(const [k,a] of row.ids){
@@ -72,6 +81,7 @@ function observe(el,row){
   for(let p=node.previousElementSibling,j=0;p&&j<6&&!label;p=p.previousElementSibling,j++){
    const b=p.getBoundingClientRect()
    if(b.width<20||b.height<3||b.bottom>box.top+15||b.bottom<box.top-195||b.right<box.left+40||b.height>220)continue
+   if(!shown(p))continue
    const h=(p.innerText||'').replace(/\s+/g,'')
    const m=h.match(/与(.{1,100}?)的聊天(?:记录)?/)
    if(m)label=normal(m[1])
@@ -80,13 +90,23 @@ function observe(el,row){
  const names=row.names.map(normal).filter(Boolean)
  const matched=!!label&&names.some(n=>label===n||Math.min(label.length,n.length)>=5&&(label.startsWith(n)||n.startsWith(label))&&row.names.some(k=>/…|\.{2,}/.test(k)))
  const conflict=wrongId||!!(label&&names.length&&!matched&&!sameId)||elsewhere
- const text=(el.innerText||'').replace(/\r/g,'').trim()
- const media=[...el.querySelectorAll('img[src],img[data-src],a[href],video[src]')].filter(n=>!n.closest('[class*="avatar" i],[class*="emoji" i],[aria-hidden=true]')&&(n.tagName!=='IMG'||n.width>52||n.height>52))
- const files=media.map(n=>(n.currentSrc||n.src||n.href||n.getAttribute('data-src')||'').split(/[?#]/)[0])
+ const text=(el.innerText||'').replace(/\r/g,'').split('\n').filter(s=>!/^(?:导出聊天|下载中心|切换最新置顶|加载更多消息|查看更多消息|加载更早消息|查看历史消息|消息|文件|图片|语音|视频|音视频通话|更多)$/.test(s.trim())).join('\n').trim()
+ const media=[...el.querySelectorAll('img[src],img[data-src],img[data-original],a[href],video[src]')].filter(n=>shown(n)&&!n.closest('[class*="avatar" i],[class*="emoji" i],[aria-hidden=true]')&&(n.tagName!=='IMG'||n.width>52||n.height>52))
+ // Some media URLs share a pathname. Compare resource IDs, never transient URL signatures.
+ const files=media.map(n=>{
+  const raw=n.currentSrc||n.src||n.href||n.getAttribute('data-src')||n.getAttribute('data-original')||''
+  let identity=raw.split(/[?#]/)[0]
+  if(raw.includes('?'))try{
+   for(const [k,v] of new URL(raw,el.ownerDocument.baseURI).searchParams){
+    if(/^(?:id|media_?id|file_?id|image_?id|msg_?id|file_?key|obj_?key|file_?path|media_?key|uuid|md5)$/i.test(k))identity+='|'+k+'='+v
+   }
+  }catch{}
+  return identity
+ })
  const busy=el.matches('[aria-busy=true]')||[...el.querySelectorAll('[aria-busy=true],.ant-spin-spinning,.el-loading-mask,.loading-mask')].some(n=>n.getClientRects().length&&getComputedStyle(n).visibility!=='hidden')
  const ready=!busy&&!!(files.length||text&&!/^(?:加载中|正在加载|请稍候|消息|导出聊天|下载中心|请选择客户|请选择会话)[\.…。 ]*$/.test(text))
  const replaced=false
- const ids=[...el.querySelectorAll('[data-message-id],[data-msg-id]')].map(n=>n.getAttribute('data-message-id')||n.getAttribute('data-msg-id'))
+ const ids=[...el.querySelectorAll('[data-message-id],[data-msg-id],[data-msgid],[data-messageid]')].filter(shown).map(n=>n.getAttribute('data-message-id')||n.getAttribute('data-msg-id')||n.getAttribute('data-msgid')||n.getAttribute('data-messageid'))
  return {sig:JSON.stringify([text,files,ids]),selected,elsewhere,conflict,identified:matched||sameId,
   hasTitle:!!label,ready,replaced,media:files.length>0,content:!!(files.length||ids.length||/\d{1,2}:\d{2}/.test(text)),busy}
 }
@@ -94,7 +114,7 @@ async function currentChat(b,target){
  const key=b.s.chat
  let fresh=''
  if(b.c.simple){
-  fresh=await target.evaluate(rightSide,key).catch(()=>{b.panelIssue='定位右侧消息区时页面已刷新';return ''})
+  fresh=await target.evaluate(rightSide,{key,pin:!!b.s.pin_chat}).catch(()=>{b.panelIssue='定位右侧消息区时页面已刷新';return ''})
  }
  for(const selector of [fresh,key].filter(Boolean)){
   const list=b.root().locator(selector)
@@ -115,8 +135,9 @@ async function snapshot(chat,target,old,b){
  try{
   const row=await target.evaluate(describeRow)
   if(!row){b.panelIssue='客户行已刷新';return null}
+  row.checkFront=!!b.c.simple
   const data=await chat.evaluate(observe,row,ttl)
-  if(!data){b.panelIssue='消息区尺寸异常或内容已移除';return null}
+  if(!data){b.panelIssue='右侧聊天区被遮挡、隐藏或已切换位置';return null}
   if(old)data.replaced=await old.evaluate(a=>!a.el.isConnected||
     !!(a.first&&!a.first.isConnected&&a.last&&!a.last.isConnected)||!!(a.child&&!a.child.isConnected)).catch(()=>false)
   return data
@@ -177,21 +198,26 @@ async function switchAndRead(b,row,id,ctx){
     try{await target.click({position:point,timeout:2200})}
     catch{why='客户姓名被其他控件挡住';continue}
    }
-   if(attempt)b.log('正在重新核对第 '+ctx.index+' 位客户的聊天区')
+   if(attempt)b.log((b.label||'当前客户')+' · 正在重新核对聊天区')
    const startAt=Date.now()
-   const end=startAt+(attempt?2700:Math.max(3000,b.delay+1250))
+   let end=startAt+(attempt?4500:Math.max(4200,b.delay+2300))
    let prevSig=null,stable=0
    await pause(attempt?250:Math.min(b.delay,700))
    panel=await currentChat(b,target)
    for(let poll=0;Date.now()<end;poll++){
     await b.gate()
-    if(!panel||poll===4)panel=await currentChat(b,target)
+    if(!panel||poll>0&&(poll===1||poll%3===0))panel=await currentChat(b,target)
     if(!await verify())return {error:'客户行已变化，未读取'}
     last=await snapshot(panel,target,old,b)
+    if(!last||last.busy||!last.ready)end=Math.min(startAt+18000,Math.max(end,Date.now()+1800))
     if(!last){panel=null;why=b.panelIssue||'找不到可见的聊天区'}
     else if(last.conflict)why=last.elsewhere?'中间客户行没有选中':'右侧聊天标题与客户不符'
     else if(!last.ready)why='右侧聊天仍在加载或内容为空'
-    else why='未确认新消息已替换上一位的聊天'
+    else if(last.sig===before?.sig||last.sig===ctx.last?.sig||last.sig===ctx.last?.initial){
+     why=last.identified?'的客户名已核对，但读到的正文和附件标识与切换前相同':'的聊天正文未变化，未验证客户身份'
+    }else if(!last.identified&&!last.selected)why='的正文变化了，但未能核对客户名或选中行'
+    else if(before?.hasTitle&&!last.identified)why='切换后暂时找不到聊天标题'
+    else why='的聊天还在更新，未能连续两次读到相同内容'
     if(proven(last,before,ctx.last,ctx)&&Date.now()-startAt>=(attempt?180:Math.min(b.delay,850))){
      if(prevSig===last.sig)stable++
      else{prevSig=last.sig;stable=0}
@@ -204,7 +230,19 @@ async function switchAndRead(b,row,id,ctx){
   if(!await verify())return {error:'读取前客户行已更换'}
   // A refreshed list with a detached original node must not redirect a read.
   if(!await target.evaluate(t=>t.isConnected))return {error:'客户列表已重新加载'}
-  const rec=ctx.preview?{files:[],text:'',warnings:[]}:await b.read(panel)
+  panel=await currentChat(b,target)
+  const locked=await snapshot(panel,target,old,b)
+  if(!locked?.ready||locked.conflict||locked.sig!==confirmed.sig||confirmed.identified&&!locked.identified||confirmed.selected&&!locked.selected)return {error:'读取前消息再次变化，未取附件'}
+  const refresh=async()=>{
+   await b.gate()
+   if(!await verify())return null
+   const q=await currentChat(b,target)
+   const now=await snapshot(q,target,old,b)
+   if(!now?.ready||now.conflict||confirmed.identified&&!now.identified||confirmed.selected&&!now.selected)return null
+   if(ctx.last&&now.sig===ctx.last.sig&&(!now.identified||!now.replaced||now.media))return null
+   return q
+  }
+  const rec=ctx.preview?{files:[],text:'',warnings:[]}:await b.read(panel,refresh)
   await b.gate()
   if(!await verify())return {error:'客户行已更换，本次内容未保存'}
   const after=await snapshot(await currentChat(b,target),target,old,b)
@@ -217,6 +255,8 @@ async function switchAndRead(b,row,id,ctx){
  }catch(e){
   await b.gate()
   if(!b.p||b.p.isClosed())throw Error('芝麻窗口已关闭，请重新打开芝麻')
+  if(e.historyFailure)return {error:'的'+e.message}
+  if(e.message.includes('会话已隐藏'))return {error:'的聊天区已隐藏，本次内容已丢弃'}
   if(!/Timeout|detached|not attached|strict mode|Execution context|closed|locator|ElementHandle/i.test(e.message))throw e
   return {error:'页面刷新导致客户或消息区定位失效'}
  }finally{

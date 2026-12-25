@@ -57,10 +57,10 @@ function draw(v){
  $('seen').textContent=r.seen;$('added').textContent=r.added;$('nothing').textContent=r.noFile
  $('same').textContent=r.duplicate+r.skipped
  $('materialInfo').hidden=!!r.quick||!r.date
- $('materialInfo').textContent='员工 '+(r.staff||0)+' 位　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　未确认切换 '+r.unconfirmed+' 位':'')
+ $('materialInfo').textContent=(r.employee||'正在识别员工')+'　·　已尝试 '+(r.tried||0)+' 位客户　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　未确认切换 '+r.unconfirmed+' 位':'')
  $('switchCheck').disabled=r.active
  $('switchReport').hidden=!r.quick
- $('switchReport').textContent=r.quick?(r.active?'只核对页面切换，不下载附件…':'试切换已确认 '+r.seen+' 位，未确认 '+r.unconfirmed+' 位。没有下载或上传文件。'+(r.failed?'请查看下方提示。':'点击蓝色按钮开始正式收集。')):''
+ $('switchReport').textContent=r.quick?(r.active?(r.employee?r.employee+' · ':'')+'只核对页面切换，不下载附件…':(r.employee?r.employee+' · ':'')+'试切换已确认 '+r.seen+' 位，未确认 '+r.unconfirmed+' 位。没有下载或上传文件。'+(r.failed?'请看下方跳过原因。':r.seen?'点蓝色按钮正式收集。':'没有可核对的客户。')):''
  $('start').hidden=$('open').disabled=r.active
  $('pause').hidden=$('stop').hidden=!r.active
  $('pause').textContent=r.paused?'继续':'暂停'

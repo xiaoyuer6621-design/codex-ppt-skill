@@ -30,6 +30,7 @@ function autostart(enabled){
  const r=cp.spawnSync(reg,args,{windowsHide:true});if(r.status!==0&&enabled)fail('当前用户不允许设置开机启动')
 }
 const {expand}=require('./materials.js')
+const {enrich}=require('./needs.js')
 const {LocalAnalyzer,LocalBook,terminate}=require('./local.js')
 const startUrl='https://zmwk.cn/index/login'
 function verifyConfig(c){
@@ -74,7 +75,7 @@ function persist(p){
  db.set('settings',secret(JSON.stringify(c),true));cfg=c
  return mask(cfg)
 }
-const emptyStats=()=>({lastError:'',staff:0,materials:0,accepted:0,uploaded:0,pendingFiles:0,gaps:0,unconfirmed:0,noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
+const emptyStats=()=>({lastError:'',staff:0,tried:0,materials:0,accepted:0,uploaded:0,pendingFiles:0,gaps:0,unconfirmed:0,noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
 let run={active:false,phase:'等待任务',paused:false,stop:false,date:'',...emptyStats()},logs=[],preview=null,browser,lock=false,current=null
 function clean(m){
  let s=String(m?.message||m||'错误').split('\n')[0]
@@ -82,7 +83,7 @@ function clean(m){
  for(const k of [cfg.appSecret,cfg.apiKey,cfg.appId])if(k)s=s.replaceAll(k,'***')
  return s.replace(/https?:\/\/[^\s]+/gi,'[地址]').replace(/1[3-9]\d{9}/g,'[号码]').slice(0,180)
 }
-function log(v){const staff=typeof v==='string'&&/^正在检查第 (\d+) 位员工/.exec(v);if(run.active&&staff)run.staff=Number(staff[1]);logs.push(bj().slice(11)+'  '+clean(v));logs=logs.slice(-140)}
+function log(v){logs.push(bj().slice(11)+'  '+clean(v));logs=logs.slice(-140)}
 function issue(v){run.lastError=clean(v);log(run.lastError)}
 function notify(v){log(v);console.log('NOTICE '+clean(v))}
 const gate=async()=>{while(run.paused&&!run.stop)await sleep(250);if(run.stop)fail('任务已手动停止')}
@@ -103,7 +104,7 @@ async function retry(fn,label){
  }
 }
 function saveReport(outcome){
- const v={...run,active:false,paused:false,phase:outcome,stamp:bj().replace('T',' ')}
+ const v={...run,employee:undefined,active:false,paused:false,phase:outcome,stamp:bj().replace('T',' ')}
  db.set('reports',[v,...db.get('reports',[])].slice(0,365))
 }
 const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|'+cfg.mainSheet+'|'+cfg.url.split('?')[0])+d
@@ -131,9 +132,12 @@ async function execute(date,kind){
    if(!dry)verifyConfig(c)
    log('咨询日期 '+date+' · '+(dry?'只读':result))
    const b=session(),unique=new Set()
+   b.onStaff=(name,n)=>{run.employee=name;run.staff=n}
    for await(let rec of b.scan(date,quick?3:small?1:0,quick)){
     await gate()
     if(rec.staffGap){run.gaps++;run.failed++;issue(rec.reason);continue}
+    const customerLabel=(run.employee||'当前员工')+' · 第 '+rec.position+' 位客户'
+    run.tried++
     if(rec.unconfirmed){
      run.unconfirmed++;run.failed++;issue(rec.reason)
      run.phase=quick?'试切换中':'继续查看下一位'
@@ -142,7 +146,7 @@ async function execute(date,kind){
     if(quick){run.seen++;run.finished++;continue}
     if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified22|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified221|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
@@ -152,15 +156,15 @@ async function execute(date,kind){
     }
     if(!rec.files.length){
       const problems=rec.warnings.filter(x=>!/未找到客户ID/.test(x))
-      if(problems.length){run.pendingFiles++;issue('第 '+run.seen+' 位客户，'+problems.join('、')+'。未上传');run.failed++}
-      else{run.noFile++;run.finished++;log('第 '+run.seen+' 位客户没有附件，跳过')}
+      if(problems.length){run.pendingFiles++;issue(customerLabel+'，'+problems.join('、')+'。未上传');run.failed++}
+      else{run.noFile++;run.finished++;log(customerLabel+'没有附件，跳过')}
       continue
     }
     if(!small&&engine.get(doneKey,false)){run.skipped++;run.finished++;log('该客户的本次材料此前已处理，跳过重复上传');continue}
     try{
      run.phase='核对比赛文件'
-     log('第 '+run.seen+' 位客户，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v22|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     log(customerLabel+'，正在核对 '+rec.files.length+' 个文件或图片')
+     const cacheKey='ai|v221|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
      let answer=engine.get(cacheKey,null)
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
@@ -174,9 +178,11 @@ async function execute(date,kind){
      }
      const verified=answer.records.filter(r=>r.比赛名称&&Array.isArray(r.fileIndexes)&&r.fileIndexes.length&&r.fileIndexes.every(i=>Number.isInteger(i)&&rec.files[i]?.buffer?.length&&/\.(docx?|xlsx|pptx|pdf|txt|jpeg|jpg|webp|png)$/i.test(rec.files[i].name)&&Array.isArray(r.fileEvidence)&&r.fileEvidence.some(v=>v.fileIndex===i&&v.title&&v.requirement)))
      if(verified.length){
+      enrich(verified,rec)
+      if(verified.some(r=>r.客户实际委托内容&&!/^(未注明|待核实|不详)$/.test(r.客户实际委托内容)))log(customerLabel+' · 已结合上下文核实客户委托')
       const accepted=new Set(verified.flatMap(r=>r.fileIndexes)).size
       run.accepted+=accepted
-      log('员工 '+rec.staff+' 的第 '+rec.position+' 位客户确认比赛文件 '+accepted+' 份，正在查询已有记录')
+      log(customerLabel+'确认比赛文件 '+accepted+' 份，正在查询已有记录')
       if(!initialized){await engine.init();initialized=true}
       for(const r of verified){
        await gate()
@@ -414,7 +420,7 @@ server.listen(0,'127.0.0.1',async()=>{
  }
  log('本机工作台已启动，关闭工作台窗口后仍可在托盘运行')
  console.log('READY '+origin+'/#'+key)
- sql.prepare("DELETE FROM kv WHERE ts < ? AND (k LIKE '%ai|%' OR k LIKE '%request|%' OR k LIKE '%ok|%' OR k LIKE '%verified2|%')").run(Date.now()-864e5*cfg.days)
+ sql.prepare("DELETE FROM kv WHERE ts < ? AND (k LIKE '%ai|%' OR k LIKE '%request|%' OR k LIKE '%ok|%' OR k LIKE '%verified2%|%')").run(Date.now()-864e5*cfg.days)
  setInterval(tick,30000);setTimeout(tick,1600)
 })
 if(!test){

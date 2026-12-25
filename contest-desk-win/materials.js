@@ -46,6 +46,7 @@ async function expand(rec,log=()=>{}){
 // Use only a button explicitly labelled "Download" inside an individual file card.
 // Never click arbitrary message links, document previews or the global export menu.
 function cardInfo(el){
+ if(el.closest('[hidden],[aria-hidden=true],[inert]')||el.checkVisibility&&!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))return null
  const label=(el.getAttribute('aria-label')||el.title||el.innerText||'').trim()
  if(!/^(?:下载|下载文件|下载附件|保存到本机|下载原文件|下载原件|立即下载)$/.test(label)||
  el.closest('a[href]:not([href="#"]),form,header,footer,nav,[aria-disabled=true],[contenteditable=true]')||el.matches('[disabled]'))return null
@@ -57,14 +58,18 @@ function cardInfo(el){
  }
  return null
 }
-async function readCards(b,chat,files,warnings){
+async function readCards(b,chat,files,warnings,seen){
  const candidates=chat.locator('button,[role=button],a:not([href]),[aria-label*="下载"],[title*="下载"],span:text-is("下载"),div:text-is("下载")')
  const count=Math.min(60,await candidates.count())
- const checked=new Set()
+ const checked=seen||new Set()
  for(let i=0;i<count&&files.length<24;i++){
   await b.gate()
   const el=candidates.nth(i)
   if(!await el.isVisible().catch(()=>false))continue
+  if(seen){
+   const [box,area]=await Promise.all([el.boundingBox({timeout:850}).catch(()=>null),chat.boundingBox({timeout:850}).catch(()=>null)])
+   if(!box||!area||box.y+box.height<=area.y||box.y>=area.y+area.height)continue
+  }
   const name=await el.evaluate(cardInfo,undefined,{timeout:1200}).catch(()=>null)
   if(!name||privateName.test(name)||checked.has(name))continue
   checked.add(name)
