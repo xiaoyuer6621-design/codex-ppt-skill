@@ -78,10 +78,9 @@ function repair(){
 async function go(b){
  if(working&&!['stop','pause'].includes(b.id))return
  if(b.dataset.dialog){
-  await loadSettings()
   const d=$(b.dataset.dialog);d.querySelector('.result').textContent='';d.showModal();return
  }
- if(b.hasAttribute('data-close')){b.closest('dialog').close();return}
+ if(b.hasAttribute('data-close')){b.closest('dialog').close();await loadSettings();return}
  if(b.dataset.date){select(b.dataset.date);return}
  b.disabled=true;working=true
  try{
@@ -132,13 +131,14 @@ async function go(b){
     $('error').hidden=false;$('error').textContent=e.message
     if(/未识别到|无法定位|未找到员工|找不到员工/.test(e.message))repair()
    }
- }finally{b.disabled=false;working=false;refresh().catch(()=>{})}
+ }finally{b.disabled=false;working=false;if(!document.querySelector('dialog[open]')&&['save','savePlan','start','bind','localOnly','clearPoints'].includes(b.id))await loadSettings();refresh().catch(()=>{})}
 }
 async function boot(){
  for(const [k,v] of Object.entries(pickNames)){const b=document.createElement('button');b.dataset.pick=k;b.textContent=v;$('repairBtns').append(b)}
  await loadSettings();await refresh()
  $('from').onchange=()=>{$('to').value=$('from').value;select('custom')}
  $('to').onchange=()=>select('custom')
+ for(const d of document.querySelectorAll('dialog'))d.addEventListener('cancel',()=>loadSettings().catch(()=>{}))
  document.addEventListener('click',e=>{const b=e.target.closest('button');if(b)go(b).catch(e=>message(e.message,true))})
  setInterval(()=>refresh().catch(()=>{$('state').textContent='程序已停止，请重新打开'}),1600)
 }
