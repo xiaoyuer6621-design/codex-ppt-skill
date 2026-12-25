@@ -1,13 +1,46 @@
 $ErrorActionPreference='Stop'
+$env:CONTEST_TEST='1'
 function Check-Node([string]$f) {
   node --no-warnings $f
   if($LASTEXITCODE -ne 0) { throw "Test failed - $f" }
 }
+$work=$pwd.Path
+$dest=Join-Path $work 'dist\ContestDesk'
+$app=Join-Path $dest app
+New-Item -ItemType Directory -Path $app -Force | Out-Null
+New-Item -ItemType Directory -Path out -Force | Out-Null
 $csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-& $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Security.dll /out:ContestDesk.exe Launcher.cs
+& $csc /nologo /target:winexe /platform:x64 /codepage:65001 /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Security.dll /out:"$dest\ContestDesk.exe" Launcher.cs
 if($LASTEXITCODE -ne 0){throw 'C# compilation failed'}
-Check-Node tests/feishu.cjs
-Check-Node tests/browser.cjs
-$env:CONTEST_TEST='1'
+$node=(Get-Command node).Source
+Copy-Item $node $app
+$nodeLicense=Join-Path (Split-Path $node) LICENSE
+if(Test-Path $nodeLicense){Copy-Item $nodeLicense "$app\NODE-LICENSE.txt"}else{
+ $ver=node -v
+ Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$ver/LICENSE" -OutFile "$app\NODE-LICENSE.txt"
+}
+Copy-Item -Path server.js,engine.js,collector.js,feishu.js,analyzer.js,index.html,ui.js,package.json,package-lock.json -Destination $app
+Copy-Item node_modules "$app\node_modules" -Recurse
+Copy-Item README.md "$dest\使用说明.txt"
 Check-Node tests/logic.cjs
 Check-Node tests/ai.cjs
+Check-Node tests/feishu.cjs
+Check-Node tests/browser.cjs
+Remove-Item Env:CONTEST_TEST
+function Test-Desktop([string]$loc) {
+  $file=Join-Path $loc 'ContestDesk.exe'
+  $p=Start-Process -FilePath $file -ArgumentList '--test' -PassThru
+  if(!$p.WaitForExit(100000)){$p.Kill();throw 'Desktop test timed out'}
+  Get-Content "$env:LOCALAPPDATA\ContestDesk\startup.log" -Tail 28 -Encoding UTF8
+  if($p.ExitCode -ne 0){throw "Desktop check failed - $($p.ExitCode)"}
+}
+Test-Desktop $dest
+$zip=Join-Path $work "out\ContestDesk-Win64.zip"
+[IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $work dist),$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
+if((Get-Item $zip).Length -ge 100MB){throw 'Archive too large'}
+$clean=Join-Path $env:RUNNER_TEMP '解压 确认'
+[IO.Compression.ZipFile]::ExtractToDirectory($zip,$clean)
+Test-Desktop (Join-Path $clean ContestDesk)
+$sum=(Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+"$sum  ContestDesk-Win64.zip" | Set-Content out\SHA256SUMS.txt -Encoding ascii
+Write-Host "Portable ZIP verified $sum"
