@@ -72,3 +72,7 @@ jobs:
           git commit -m "Publish verified portable Windows package" || exit 1
           git push origin HEAD:refs/heads/contest-desk-win-20261225
           sha256sum ContestDesk-Win64.zip
+          revision=$(git rev-parse HEAD)
+          curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 --max-time 120 "https://raw.githubusercontent.com/xiaoyuer6621-design/codex-ppt-skill/$revision/contest-desk-win64/ContestDesk-Win64.zip" -o "$RUNNER_TEMP/download.zip"
+          cmp "$RUNNER_TEMP/download.zip" ContestDesk-Win64.zip
+          echo "PASS public download and byte comparison $revision"

@@ -5,13 +5,13 @@ const http=require('node:http')
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path')
 const Collector=require('../collector.js')
 const page='<!doctype html><meta charset=utf-8><style>section{height:120px;overflow:auto}article{height:70px}#chat{height:95px;overflow:auto}</style>'+
-'<button id=y>昨天</button><button id=c>客户</button><input id=from type=date><input id=to type=date>'+
+'<button id=y>昨天</button><button id=c>客户(1)</button><input id=from type=date><input id=to type=date>'+
 '<section><article class=staff data-id=s1>测试员工甲</article><article class=staff data-id=s2>测试员工乙</article></section>'+
 '<section id=rows></section><div id=chat></div><script>'+
 'let staff=0,selected=false;const get=x=>document.querySelector(x);'+
 'get("#y").onclick=()=>selected=true;'+
 'document.querySelectorAll(".staff").forEach((s,i)=>s.onclick=()=>{staff=i+1;get("#rows").innerHTML=""});'+
-'get("#c").onclick=()=>{if(!staff||(!selected&&!(get("#from").value&&get("#from").value===get("#to").value)))return;'+
+'get("#c").onclick=()=>{if(location.hash==="#gap")get("#c").textContent="客户(2)";if(!staff||(!selected&&!(get("#from").value&&get("#from").value===get("#to").value)))return;'+
 'const row=document.createElement("article");row.dataset.customerId="test"+staff;row.textContent="模拟客户"+staff;'+
 'row.onclick=()=>{let chat=get("#chat");chat.innerHTML="<p>开始"+staff+"</p><p>模拟征文，文稿必交，课件和视频二选一</p><a href=/notice"+staff+".txt>附件.txt</a><p>结束"+staff+"</p>";chat.scrollTop=chat.scrollHeight};get("#rows").replaceChildren(row)};'+
 '</script>'
@@ -39,6 +39,9 @@ async function run(){
   const retry=[]
   for await(const rec of inst.scan('2001-02-03',1))retry.push(rec.id)
   assert.deepEqual(retry,['test1'])
+  config.url+='#gap'
+  await assert.rejects(async()=>{for await(const rec of inst.scan('2001-02-03'))void rec},/客户标签显示/)
+  console.log('PASS count mismatch guard')
   console.log('PASS browser - synthetic records, staff traversal, attachment reads, date range, one-record limit')
  }finally{
   await inst.close()

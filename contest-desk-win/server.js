@@ -111,7 +111,7 @@ async function execute(date,kind){
    for await(const rec of b.scan(date,small?1:0)){
     await gate()
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='ok|'+ref
+    const doneKey='ok|'+hash([ref,c.sendImages,c.upload,c.folderToken,c.keepFiles,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref)
     run.seen++
@@ -124,7 +124,7 @@ async function execute(date,kind){
     try{
      const cacheKey='ai|'+hash([ref,c.aiUrl,c.model,c.sendImages].join('|'))
      let answer=engine.get(cacheKey,null)
-     if(!answer){answer=await retry(()=>ai.analyze(rec),'模型分析');if(!answer.warnings.length)engine.put(cacheKey,answer)}
+     if(!answer){answer=await retry(()=>ai.analyze(rec),'模型分析');if(!answer.warnings.some(x=>!/未找到客户ID/.test(x)))engine.put(cacheKey,answer)}
      if(previewOnly){preview={summary:'预览共提取 '+answer.records.length+' 场比赛，尚未写入。',...answer};run.finished++;continue}
      for(const r of answer.records){
        await gate()
@@ -167,7 +167,9 @@ function addDates(dates){
  db.set('queue',items)
 }
 function tick(){
- if(test||shuttingDown||lock||current||run.active||browser)return
+ if(test||shuttingDown||lock||current||run.active)return
+ if(browser?.p?.isClosed())browser=null
+ if(browser)return
  try{
  if(cfg.auto){
    const d=today(),start=db.get('start',offset(d,-1))
