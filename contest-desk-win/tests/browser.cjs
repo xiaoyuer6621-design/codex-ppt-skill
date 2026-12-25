@@ -40,11 +40,21 @@ async function run(){
   for await(const rec of inst.scan('2001-02-03',1))retry.push(rec.id)
   assert.deepEqual(retry,['test1'])
   config.url+='#gap'
+  // A fragment-only navigation leaves the previous customer's message on screen.
+  // No title or selected state in this fixture. Refuse to attribute the stale attachment,
+  // still finish both staff, then perform the clean restart that a real retry uses.
+  const stale=[]
+  for await(const item of inst.scan('2001-02-03'))stale.push(item)
+  assert.equal(stale[0].unconfirmed,true)
+  assert.ok(!stale[0].files&&!stale[0].text)
+  assert.equal(stale.filter(r=>r.staffGap).length,2)
+  assert.equal(stale.find(r=>r.staff===2&&!r.staffGap).id,'test2')
+  await inst.close()
   const gap=[]
   for await(const rec of inst.scan('2001-02-03'))gap.push(rec)
   assert.deepEqual(gap.filter(x=>!x.staffGap).map(x=>x.id),['test1','test2'])
   assert.equal(gap.filter(x=>x.staffGap&&x.reason.includes('客户标签显示')).length,2)
-  console.log('PASS count mismatch guard')
+  console.log('PASS stale first panel refused; next employee processed; fresh retry with 2 reported list gaps')
   console.log('PASS browser - synthetic records, staff traversal, attachment reads, date range, one-record limit')
  }finally{
   await inst.close()
