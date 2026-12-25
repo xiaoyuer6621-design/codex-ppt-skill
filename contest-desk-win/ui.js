@@ -57,7 +57,9 @@ function draw(v){
  $('seen').textContent=r.seen;$('added').textContent=r.added;$('nothing').textContent=r.noFile
  $('same').textContent=r.duplicate+r.skipped
  $('materialInfo').hidden=!!r.quick||!r.date
- $('materialInfo').textContent=(r.employee||'正在识别员工')+'　·　已尝试 '+(r.tried||0)+' 位客户　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.trial?'试读，未上传':r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　未确认切换 '+r.unconfirmed+' 位':'')
+ $('materialInfo').textContent=(r.employee||'正在识别员工')+'　·　已尝试 '+(r.tried||0)+' 位客户　·　发现图片 '+(r.pictures||0)+' 处　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.trial?'试读，未上传':r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　未确认切换 '+r.unconfirmed+' 位':'')
+ $('customerStatus').hidden=r.trial||!r.progress?.length
+ $('customerStatus').textContent=(r.progress||[]).join('\n')
  $('tryCurrent').disabled=$('switchCheck').disabled=r.active
  $('tryResult').hidden=!r.trial
  $('tryResult').textContent=!r.trial?'':r.active?'试读当前客户，等候历史记录和附件加载。请勿操作芝麻，本次不上传。':v.preview?[v.preview.summary,...v.preview.records,...v.preview.warnings.slice(0,5),v.preview.records.length?'正式上传请选日期，点蓝色开始按钮。':''].filter(Boolean).join('\n'):'本次试读未完成，未上传。'
@@ -69,7 +71,7 @@ function draw(v){
  $('pause').textContent=r.paused?'继续':'暂停'
  $('open').textContent=v.open&&!r.active?'回到芝麻':'打开芝麻'
  $('start').textContent=v.cloud?'开始收集并上传':'开始收集到本机'
- $('info').textContent=r.trial?(r.active?v.logs.at(-1)||'正在试读':'') :r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，未完成 '+r.failed+' 条'):(v.open?'登录后点开一个客户，再点“开始收集”。':'首次使用请先点“打开芝麻”。')
+ $('info').textContent=r.trial?(r.active?v.logs.at(-1)||'正在试读':'') :r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，材料待核实 '+(r.pendingFiles||0)+' 位，未完成 '+r.failed+' 条'):(v.open?'登录后点开一个客户，再点“开始收集”。':'首次使用请先点“打开芝麻”。')
  $('retry').hidden=r.active||r.quick||r.trial||!(r.failed||v.pending.length)
  $('fix').hidden=r.active||!r.failed
  $('logs').textContent=v.logs.slice().reverse().join('\n')

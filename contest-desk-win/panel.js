@@ -117,25 +117,65 @@ function rightSide(row,oldPath){
  const target=reliable.sort((a,b)=>b.score-a.score)[0]?.n
  return target?path(target):''
 }
-function describeRow(row){
+function describeRow(row,selector){
  if(!row?.isConnected)return null
  const keys=['data-customer-id','data-client-id','data-contact-id','data-external-userid']
- const act=a=>!!a&&(/(?:^|[\s_-])(?:active|selected|current|checked|chosen|on)(?:[\s_-]|$)/i.test(String(a.className||''))||a.matches('[aria-selected=true],[aria-current=true],[data-selected=true]'))
- const selected=act(row)||!!row.querySelector('[aria-selected=true],[data-selected=true],.item-selected,.is-current')
- const other=!selected&&[...(row.parentElement?.children||[])].some(a=>a.localName===row.localName&&act(a))
- const text=(row.innerText||'').trim().split('\n').map(s=>s.trim()).filter(Boolean)
- const nameel=row.querySelector('[class*="nickname" i],[class*="user-name" i],[class*="customer-name" i],[class*="username" i]')
- const first=text.find(s=>!/^(\d{1,2}:\d\d|昨天|刚刚|\d+[分小][钟时]前|新|未读)$/.test(s))||''
  const r=row.getBoundingClientRect(),doc=row.ownerDocument
+ // A clipped account tag is independent of a clipped customer name.
+ const channel=/@(?:微信用户|企业微信|外部联系人|微信|服务号|公众号|微\.{2,}|企(?:业微?)?\.{2,}|服(?:务)?\.{2,}|公(?:众)?\.{2,}).*$/
+ function parse(raw){
+  const t=String(raw||'').normalize('NFKC').replace(/[\s\u200b-\u200f\ufeff]/g,'').replace(channel,'').toLowerCase()
+  return {key:t.replace(/\.{2,}$/,''),short:/\.{2,}$/.test(t)}
+ }
+ function identity(a){
+  const name=a.querySelector('[class*="nickname" i],[class*="user-name" i],[class*="customer-name" i],[class*="username" i],[data-nickname]')
+  const line=(name?.innerText||a.innerText||'').trim().split('\n').map(s=>s.trim()).find(s=>s&&!/^(\d{1,2}:\d\d|昨天|刚刚|\d+(?:分钟|小时|天)前|新|未读)$/.test(s))||''
+  // Strip the standalone badge only. A real name can begin with 新.
+  const badge=[...(name||a).querySelectorAll('span,i,b,em,div,sup')].find(x=>/^(新|未读)$/.test(x.textContent.trim())&&x.getClientRects().length)
+  const first=badge&&line.startsWith(badge.textContent.trim())?line.slice(badge.textContent.trim().length):line
+  const visible=parse(first)
+  if(!visible.key||!visible.short)return visible
+  const hints=[name,a,...a.querySelectorAll('[title],[data-name],[data-nickname],[aria-label]')].filter(Boolean)
+  const full=new Set()
+  for(const n of hints){
+   for(const attr of ['title','data-name','data-nickname','aria-label']){
+    const v=parse(n.getAttribute(attr))
+    if(!v.short&&v.key.length>visible.key.length&&v.key.startsWith(visible.key))full.add(v.key)
+   }
+  }
+  return full.size===1?{key:[...full][0],short:false}:visible
+ }
+ let list=[...row.parentElement.children].filter(a=>a.localName===row.localName)
+ if(selector)try{
+  const hits=[...doc.querySelectorAll(selector)]
+  if(hits.includes(row))list=hits
+ }catch{}
+ const peers=list.filter(a=>a!==row&&a.getClientRects().length&&!a.closest('[hidden],[aria-hidden=true]'))
+ const item=identity(row)
+ // A truncated heading could be shared by two otherwise different full names.
+ const others=peers.map(identity).filter(n=>n.key&&item.key.slice(0,5)===n.key.slice(0,5))
+ const semantic=a=>a.matches('[aria-selected=true],[aria-current=true],[data-selected=true]')||!!a.querySelector('[aria-selected=true],[data-selected=true]')
+ const active=a=>/(?:^|[\s_-])(?:active|selected|current|checked|chosen|on)(?:[\s_-]|$)/i.test(String(a.className||''))||!!a.querySelector('.item-selected,.is-current')
+ // A single blue row is useful even when the site's CSS has no active class.
+ function blue(a){
+  const rect=a.getBoundingClientRect()
+  return [a,...a.children].some(n=>{
+   const box=n.getBoundingClientRect()
+   if(box.width<rect.width*.65||box.height<rect.height*.6)return false
+   const m=(getComputedStyle(n).backgroundColor||'').match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/)
+   return !!(m&&Number(m[4]??1)>.04&&+m[3]-m[1]>=12&&+m[3]-m[2]>=5)
+  })
+ }
+ const explicit=semantic(row),otherExplicit=peers.some(semantic)
+ const tinted=blue(row),otherTinted=peers.some(blue)
+ const selected=explicit||!otherExplicit&&(tinted&&!otherTinted||active(row)&&!otherTinted)
+ const other=!selected&&(otherExplicit||otherTinted||peers.some(active))
  let right=r.right
  for(let p=row.parentElement;p&&p!==doc.body;p=p.parentElement){
   const q=p.getBoundingClientRect()
   if(q.width>=90&&q.right>r.left+65&&/auto|scroll|hidden|clip|overlay/.test(getComputedStyle(p).overflowX))right=Math.min(right,q.right)
  }
- const account=text.slice(0,3).find(x=>/[@＠](?:微信|企业微信|微信用户|外部联系人)/.test(x))
- const title=[...row.querySelectorAll('span[title],div[title]')].find(x=>x.title&&x.innerText?.trim().length>=2&&x.title.startsWith(x.innerText.trim().replace(/(?:\.{2,}|…+)$/,'')))
- const names=[nameel?.title,nameel?.innerText,first,account,title?.title].filter(Boolean)
- return {names,ids:keys.map(k=>[k,row.getAttribute(k)]),selected,other,left:r.left,right,width:r.width}
+ return {item,others,channel:channel.source,ids:keys.map(k=>[k,row.getAttribute(k)]),selected,other,otherExplicit,left:r.left,right,width:r.width}
 
 }
 module.exports={rightSide,describeRow}

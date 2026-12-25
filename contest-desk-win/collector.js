@@ -4,6 +4,7 @@ const {walk,joinHistory}=require('./history.js')
 const {employeeName}=require('./staff.js')
 const detect=require('./layout.js'),applyDate=require('./date-filter.js')
 const {chromium}=require('playwright-core')
+const {inspectPictures,isolatedPixels}=require('./pictures.js')
 const {openPreview}=require('./preview.js')
 const {switchAndRead,rowIdentity,readCurrent}=require('./conversation.js')
 const pause=ms=>new Promise(r=>setTimeout(r,ms))
@@ -275,23 +276,23 @@ module.exports=class Collector{
  async read(chat,refresh){
   const warnings=[],files=[],links=new Map(),chunks=[],pixels=new Map(),bigPics=new Map()
   let pixelBudget=28*1024*1024
+  const pictureRows=new Map(),unresolved=new Set()
+  let cue=false,waitedCue=false
+  const say=m=>this.log((this.label?this.label+' · ':'')+m)
   const snap=async()=>chat.evaluate(e=>{
     const hiddenChild=n=>{const a=n.closest('[aria-hidden=true],[inert]');return a&&a!==e&&e.contains(a)}
     const visible=n=>n.isConnected&&n.getClientRects().length&&!n.closest('[hidden]')&&!hiddenChild(n)&&(!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))
     if(!visible(e))throw Error('会话已隐藏，已停止读取')
     let links=[]
-    for(let el of e.querySelectorAll('a[href],img[src],img[data-src],img[data-original]')){
+    for(let el of e.querySelectorAll('a[href]')){
       if(!visible(el))continue
       if(el.closest('[class*="avatar" i],[class*="emoji" i],[class*="face-icon" i]'))continue
-      const img=el.tagName==='IMG'
-      if(img&&el.getBoundingClientRect().width<58&&el.getBoundingClientRect().height<58)continue
-      if(img&&el.naturalWidth&&Math.max(el.naturalWidth,el.naturalHeight)<75&&!el.getAttribute('data-src'))continue
-      let href=img?(el.currentSrc||el.src||el.getAttribute('data-src')||el.getAttribute('data-original')):el.href
+      const href=el.href
       if(!href||href.length>7000&&!/^data:image\/(?:png|jpeg|webp);base64,/i.test(href)||href.length>8*1024*1024||/收款码|付款|转账|二维码|支付凭证|身份证|银行卡|发票|个人简历|报价单|avatar|qrcode/i.test([el.alt,el.title,el.download,el.innerText,href].join(' ')))continue
       let u;try{u=new URL(href,location.href)}catch{continue}
-      let name=img?'':el.download||el.innerText.trim()
-      if(!img&&!el.download&&!/\.(docx?|xlsx?|pptx?|pdf|txt|png|jpe?g|webp|bmp|gif|zip|rtf)(?:[?#\s]|$)|下载|附件/i.test(name+' '+u.pathname))continue
-      links.push([u.href,name,img])
+      let name=el.download||el.innerText.trim()
+      if(!el.download&&!/\.(docx?|xlsx?|pptx?|pdf|txt|png|jpe?g|webp|bmp|gif|zip|rtf)(?:[?#\s]|$)|下载|附件/i.test(name+' '+u.pathname))continue
+      links.push([u.href,name])
     }
     // Exclude inert and hidden panels from both the conversation and attachments.
     const rows=[...e.querySelectorAll('[data-message-id],[data-msg-id],[data-msgid],.msg-item,.message-item,.chat-item')].filter(n=>visible(n))
@@ -317,34 +318,44 @@ module.exports=class Collector{
    const lines=a.lines.join('\n'),requests=a.fromCustomer.join('\n')
    if(lines&&lines!==previousLines){chunks.push(a.lines);previousLines=lines}
    if(requests&&requests!==previousRequests){customerChunks.push(a.fromCustomer);previousRequests=requests}
-   for(let [href,name,img]of a.links){
-    if(links.size>=48&&!links.has(href))continue
-    links.set(href,{href,name,img})
-    if(img&&refresh&&!bigPics.has(href)&&pixelBudget>10000){
-     const hd=await openPreview(this,chat,href,refresh)
+   for(const [href,name] of a.links){
+    if(links.size<48)links.set(href,{href,name,img:false})
+   }
+   const inventory=()=>chat.evaluate(inspectPictures,null,{timeout:3200})
+   let found=await inventory()
+   cue||=found.cue
+   if(found.here&&!found.items.some(x=>x.near)&&!waitedCue){
+    waitedCue=true
+    say('看到客户提到具体要求，再等周围的图片加载')
+    await pause(1800);await this.gate()
+    if(refresh&&!await refresh()){const e=Error('等待图片时未能确认客户');e.historyFailure=true;throw e}
+    found=await inventory()
+   }
+   for(const item of found.items.sort((a,b)=>Number(b.near)-Number(a.near))){
+    await this.gate()
+    const {key,src,kind,near}=item
+    if(!pictureRows.has(key)){
+     if(pictureRows.size>=32){warnings.push('图片数量超限，部分资料待核实');break}
+     pictureRows.set(key,{near,kind})
+     if(near)say('发现要求附近的图片，正在尝试打开大图')
+    }
+    const mark=pictureRows.get(key)
+    mark.near||=near
+    if(bigPics.has(key))continue
+    if(links.size>=48&&!links.has(key)){warnings.push('附件数量超限，部分资料待核实');break}
+    // Keys distinguish two occurrences even when the same placeholder source is used.
+    links.set(key,{key,href:src,name:'',img:true})
+    if(refresh&&item.center&&pixelBudget>10000){
+     const hd=await openPreview(this,chat,src,refresh,item)
      if(hd&&hd.length<=pixelBudget){
-      pixelBudget+=pixels.get(href)?.length||0
-      pixels.delete(href);pixelBudget-=hd.length;bigPics.set(href,hd)
-      this.log('已打开大图并取得图片，读完对话后核实内容')
+      pixelBudget+=pixels.get(key)?.length||0
+      pixels.delete(key);pixelBudget-=hd.length;bigPics.set(key,hd)
+      say('已取得预览大图，读完对话后核实内容')
      }
     }
-    if(bigPics.has(href)||!img||pixels.has(href)||pixels.size>=24||pixelBudget<10000)continue
-    // Keep natural pixels while this exact image is in the virtual message viewport.
-    const pic=await chat.evaluate((el,href)=>{
-     const target=[...el.querySelectorAll('img')].find(n=>(n.currentSrc||n.src)===href&&!n.closest('[hidden]')&&(!el.contains(n.closest('[aria-hidden=true],[inert]'))||el===n.closest('[aria-hidden=true],[inert]'))&&(!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})))
-     if(!target?.complete||Math.max(target.naturalWidth,target.naturalHeight)<80||target.naturalWidth*target.naturalHeight>14000000)return null
-     const r=target.getBoundingClientRect(),b=el.getBoundingClientRect()
-     if(r.bottom<b.top||r.top>b.bottom||r.width<42||r.height<42)return null
-     try{
-      const c=document.createElement('canvas')
-      const ratio=Math.min(1,2450/Math.max(target.naturalWidth,target.naturalHeight))
-      c.width=Math.max(1,Math.round(target.naturalWidth*ratio));c.height=Math.max(1,Math.round(target.naturalHeight*ratio))
-      const ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(target,0,0,c.width,c.height)
-      const url=c.toDataURL('image/png')
-      return url.length<10*1024*1024?url.split(',')[1]:null
-     }catch{return null}
-    },href).catch(()=>null)
-    if(pic){const buf=Buffer.from(pic,'base64');if(buf.length<=pixelBudget){pixels.set(href,buf);pixelBudget-=buf.length}}
+    if(bigPics.has(key)||pixels.has(key)||pixelBudget<10000)continue
+    const pic=await isolatedPixels(chat,item)
+    if(pic&&pic.length<=pixelBudget){pixels.set(key,pic);pixelBudget-=pic.length}
    }
    await readCards(this,chat,files,warnings,cardNames,refresh)
   }
@@ -355,48 +366,26 @@ module.exports=class Collector{
   if(!cards&&![...links.values()].some(x=>!x.img)&&/\.(?:pdf|docx?|xlsx?|pptx?|zip)(?:[^\w]|$)/i.test(text))warnings.push('发现非链接文件卡片，未能取得原文件，请核对下载按钮')
   const hostList=String(this.c.allowedHosts||'').toLowerCase().split(/[,，\s]+/).filter(Boolean)
   const docOrigin=await chat.evaluate(e=>location.origin)
-  for(let {href,name,img} of [...links.values()].sort((a,b)=>Number(a.img)-Number(b.img))){
+  for(let {href,name,img,key} of [...links.values()].sort((a,b)=>Number(a.img)-Number(b.img)||Number(!!pictureRows.get(b.key)?.near)-Number(!!pictureRows.get(a.key)?.near))){
    await this.gate()
    if(cardNames.urls?.has(href))continue
    if(++attempts>24||budget<=0||files.length>=24){warnings.push('超过单次附件限额');break}
-   if(bigPics.has(href)){
-    const buffer=bigPics.get(href)
-    if(buffer.length>budget)warnings.push('图片总量超限，部分大图待处理')
-    else if(!files.some(f=>f.buffer.equals(buffer))){
-     files.push({name:'通知大图'+(files.length+1)+'.png',buffer,rendered:true})
-     budget-=buffer.length
-    }
-    continue
+   const rememberImage=(buffer,rendered=true,ext='png')=>{
+    if(!img||!buffer||buffer.length>budget||!buffer.length)return false
+    const row=pictureRows.get(key)
+    row.ok=true
+    if(files.some(f=>f.buffer.equals(buffer)))return true
+    const label=bigPics.has(key)?'预览大图':rendered?'页面图片':'图片附件'
+    files.push({name:label+(files.length+1)+'.'+ext,buffer,rendered})
+    budget-=buffer.length
+    return true
    }
-   let url=new URL(href)
-   const visibleImage=async()=>{
-    if(!img)return false
-    const pixelsHere=pixels.get(href)
-    if(pixelsHere&&pixelsHere.length<=budget){
-     if(files.some(f=>f.buffer.equals(pixelsHere)))return true
-     files.push({name:'通知图片'+(files.length+1)+'.png',buffer:pixelsHere,rendered:true})
-     warnings.push('部分图片使用页面加载的清晰像素副本')
-     budget-=pixelsHere.length
-     return true
-    }
-    try{
-      const nodes=chat.locator('img')
-      const index=await nodes.evaluateAll((nodes,href)=>nodes.findIndex(n=>(n.currentSrc||n.src||n.getAttribute('data-src'))===href&&n.complete&&n.naturalWidth>=80&&n.naturalHeight>=80&&!n.closest('[hidden],[aria-hidden=true],[inert]')&&(!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))),href)
-      if(index<0)return false
-      const node=nodes.nth(index)
-      const size=await node.boundingBox()
-      if(!size||size.width<60||size.height<60||size.width*size.height>8000000)return false
-      const buffer=await node.screenshot({type:'png',timeout:3500,animations:'disabled'})
-      if(buffer.length>budget)return false
-      if(files.some(x=>x.buffer.equals(buffer)))return true
-      files.push({name:'页面图片'+(files.length+1)+'.png',buffer,rendered:true})
-      budget-=buffer.length
-      warnings.push('个别图片仅取得页面显示版本，模糊处请核对')
-      return true
-    }catch{return false}
-   }
+   if(img&&rememberImage(bigPics.get(key)))continue
+   const visibleImage=async()=>img&&rememberImage(pixels.get(key))
+   if(!href){if(!await visibleImage())unresolved.add(key);continue}
+   const url=new URL(href)
    if(url.username||url.password||!(['https:','http:'].includes(url.protocol)&&(url.origin===docOrigin||url.origin===new URL(this.c.url).origin||url.protocol==='https:'&&hostList.includes(url.host)))){
-    if(!await visibleImage())warnings.push('附件来自未授权域名或使用特殊链接，需核实')
+    if(!await visibleImage()){if(img)unresolved.add(key);else warnings.push('附件来自未授权域名或使用特殊链接，需核实')}
     continue
    }
    try{
@@ -428,12 +417,27 @@ module.exports=class Collector{
     if(!ext)ext=({'application/vnd.openxmlformats-officedocument.wordprocessingml.document':'docx','application/msword':'doc','application/x-zip-compressed':'zip'})[r.mime]
     if(!ext)throw Error()
     if(/收款码|付款|转账|二维码|支付凭证|身份证|银行卡|发票|个人简历|报价单|avatar|qrcode/i.test(fn))continue
+    if(img){
+      const imageType=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'})[r.mime]
+      if(!imageType||!rememberImage(buffer,false,imageType))throw Error('image')
+      continue
+    }
     if(files.some(f=>f.buffer.equals(buffer)))continue
     budget-=buffer.length
     files.push({name:'附件'+(files.length+1)+'.'+ext,buffer})
-   }catch{if(!await visibleImage())warnings.push('附件下载失败、跨域受限、格式不支持或超过16MB')}
+   }catch{if(!await visibleImage()){if(img)unresolved.add(key);else warnings.push('附件下载失败、跨域受限、格式不支持或超过16MB')}}
   }
   if(!text&&!files.length)warnings.push('聊天内容为空，请检查授权和聊天选择器')
-  return {text,files,warnings:[...new Set(warnings)],...(customerChunks.length?{customerText:joinHistory(customerChunks)}:{})}
+  const imageStats={found:pictureRows.size,opened:bigPics.size,obtained:0,near:0,cue}
+  for(const row of pictureRows.values()){
+   if(row.ok)imageStats.obtained++
+   if(row.near)imageStats.near++
+  }
+  if(imageStats.found||cue){
+   say('发现图片 '+imageStats.found+' 处，其中要求附近 '+imageStats.near+' 处，取得 '+imageStats.obtained+' 处，大图 '+imageStats.opened+' 处')
+   if(unresolved.size||imageStats.obtained<imageStats.found)warnings.push('图片未读全，部分图片未能单独取得，待核实')
+   if(cue&&!imageStats.near&&!files.length)warnings.push('客户提到要求，未取到对应的图片或文件，待核实')
+  }
+  return {text,files,imageStats,warnings:[...new Set(warnings)],...(customerChunks.length?{customerText:joinHistory(customerChunks)}:{})}
  }
 }

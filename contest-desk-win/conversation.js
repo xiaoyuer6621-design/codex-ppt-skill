@@ -9,7 +9,9 @@ function rowIdentity(e,s){
  const nameEl=e.querySelector('[class*="nickname" i],[class*="user-name" i],[class*="customer-name" i],[class*="username" i]')
  const first=lines.find(l=>l&&!/^(\d{1,2}:\d\d|昨天|前天|刚刚|\d{4}-\d+-\d+|\d+(分钟|小时|天)前|新|未读)$/.test(l))||''
  const name=(s.name&&e.querySelector(s.name)?.innerText.trim())||nameEl?.title||nameEl?.innerText?.trim()||first
- const clean=name.replace(/\s*(刚刚|昨天|\d+分钟前|\d+小时前|\d+天前|\d\d?:\d\d)\s*$/,'').replace(/[\s\u200b]+/g,' ').trim()
+ const badge=[...(nameEl||e).querySelectorAll('span,i,b,em,div,sup')].find(x=>/^(新|未读)$/.test(x.textContent.trim())&&x.getClientRects().length)
+ const raw=badge&&name.startsWith(badge.textContent.trim())?name.slice(badge.textContent.trim().length):name
+ const clean=raw.replace(/\s*(刚刚|昨天|\d+分钟前|\d+小时前|\d+天前|\d\d?:\d\d)\s*$/,'').replace(/[\s\u200b]+/g,' ').trim()
  const stable=clean.replace(/\s*[(（]\d+[)）]\s*$/,'').trim()||clean||name
  let slot=e.getAttribute('aria-posinset')||e.getAttribute('data-index')||e.getAttribute('data-item-index')
  if(slot==null){
@@ -33,7 +35,7 @@ function clickPoint(e,attempt){
  const options=[]
  const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT)
  for(let n=walker.nextNode();n&&options.length<12;n=walker.nextNode()){
-  if(!n.textContent.trim()||n.parentElement.closest(avoid)||/^(?:\d+分钟前|\d+小时前|\d+:\d+|@微信|昨天)$/.test(n.textContent.trim()))continue
+  if(!n.textContent.trim()||n.parentElement.closest(avoid)||/^(?:新|未读|\d+分钟前|\d+小时前|\d+:\d+|@微信|昨天)$/.test(n.textContent.trim()))continue
   const line=document.createRange()
   line.selectNodeContents(n)
   const b=line.getClientRects()[0]
@@ -91,13 +93,13 @@ function observe(el,row){
   if(!front&&covered>=3)return refuse('消息上方有弹窗或其他页面，请先关闭弹窗')
   uncertain=!front||box.left<row.right-40||!!el.closest('[inert],[aria-hidden=true]')
  }
- const normal=t=>String(t||'').normalize('NFKC').replace(/[\s\u200b-\u200f\ufeff]/g,'').replace(/[@＠](微信|企业微信|微信用户|外部联系人).*$/,'').replace(/\.{2,}$/,'').toLowerCase()
+ const normal=t=>String(t||'').normalize('NFKC').replace(/[\s\u200b-\u200f\ufeff]/g,'').replace(new RegExp(row.channel),'').toLowerCase()
  let sameId=false,wrongId=false
  for(const [k,a] of row.ids){
   const b=el.getAttribute(k)
   if(a&&b){if(a===b)sameId=true;else wrongId=true}
  }
- const selected=row.selected,elsewhere=row.other
+ const selected=row.selected
  let label=''
  // The conversation heading belongs to the right-hand panel only. Do not treat a message as a heading.
  for(let node=el,i=0;node&&i<9&&!label;node=node.parentElement,i++){
@@ -122,9 +124,18 @@ function observe(el,row){
    if(m){label=normal(m[1]);break}
   }
  }
- const names=row.names.map(normal).filter(Boolean)
- const matched=!!label&&names.some(n=>label===n||Math.min(label.length,n.length)>=5&&(label.startsWith(n)||n.startsWith(label))&&row.names.some(k=>/…|\.{2,}/.test(k)))
- const conflict=wrongId||!!(label&&names.length&&!matched&&!sameId)||elsewhere
+ const key=label.replace(/\.{2,}$/,''),short=key!==label
+ const fits=n=>!!key&&!!n.key&&(key===n.key&&!short&&!n.short||
+   Math.min(n.key.length,key.length)>=5&&(n.short&&key.startsWith(n.key)||short&&n.key.startsWith(key)))
+ const duplicates=row.others.filter(fits)
+ const overlap=!label&&row.item.key&&row.others.some(n=>n.short&&row.item.key.startsWith(n.key)||row.item.short&&n.key.startsWith(row.item.key))
+ const ambiguous=!sameId&&(!!overlap||fits(row.item)&&duplicates.length>0&&
+   (short||row.item.short||duplicates.some(n=>n.short)||!selected))
+ const matched=fits(row.item)&&!ambiguous
+ // A stale decorative CSS class must not veto a unique, verified title.
+ // Respect explicit accessibility state and never use a highlight to overrule a mismatched name.
+ const elsewhere=row.otherExplicit||row.other&&!sameId&&(!matched||duplicates.length>0)
+ const conflict=wrongId||ambiguous||!!(label&&row.item.key&&!matched&&!sameId)||elsewhere
  const text=(el.innerText||'').replace(/\r/g,'').split('\n').filter(s=>!/^(?:导出聊天|下载中心|切换最新置顶|加载更多消息|查看更多消息|加载更早消息|查看历史消息|消息|文件|图片|语音|视频|音视频通话|更多)$/.test(s.trim())).join('\n').trim()
  const excluded=n=>{
   const parent=n.closest('[aria-hidden=true],[inert]')
@@ -149,7 +160,7 @@ function observe(el,row){
  const ready=!busy&&!!(files.length||text&&!/^(?:加载中|正在加载|请稍候|消息|导出聊天|下载中心|请选择客户|请选择会话)[\.…。 ]*$/.test(text))
  const replaced=false
  const ids=[...el.querySelectorAll('[data-message-id],[data-msg-id],[data-msgid],[data-messageid]')].filter(shown).map(n=>n.getAttribute('data-message-id')||n.getAttribute('data-msg-id')||n.getAttribute('data-msgid')||n.getAttribute('data-messageid'))
- return {uncertain,sig:JSON.stringify([text,files,ids]),selected,elsewhere,conflict,identified:matched||sameId,
+ return {uncertain,sig:JSON.stringify([text,files,ids]),selected,elsewhere,ambiguous,conflict,identified:matched||sameId,
   hasTitle:!!label,ready,replaced,media:files.length>0,content:!!(files.length||ids.length||/\d{1,2}:\d{2}/.test(text)),busy}
 }
 async function currentChat(b,target){
@@ -175,7 +186,7 @@ async function currentChat(b,target){
 async function snapshot(chat,target,old,b){
  if(!chat)return null
  try{
-  const row=await target.evaluate(describeRow)
+  const row=await target.evaluate(describeRow,b.s.rows)
   if(!row){b.panelIssue='客户行已刷新';return null}
   row.checkFront=!!b.c.simple
   const data=await chat.evaluate(observe,row,ttl)
@@ -221,7 +232,7 @@ async function switchAndRead(b,row,id,ctx){
    if(!fresh)return false
    handles.push(fresh)
    const [name,strong,slot]=await fresh.evaluate(rowIdentity,b.s)
-   if(name!==id||!strong&&ctx.slot&&slot!==ctx.slot||!strong&&!await fresh.evaluate(el=>/active|selected|current/i.test(el.className)||el.matches('[aria-selected=true]')))return false
+   if(name!==id||!strong&&ctx.slot&&slot!==ctx.slot||!strong&&!(await fresh.evaluate(describeRow,b.s.rows))?.selected)return false
    target=fresh
    return true
   }
@@ -253,7 +264,7 @@ async function switchAndRead(b,row,id,ctx){
     last=await snapshot(panel,target,old,b)
     if(!last||last.busy||!last.ready)end=Math.min(startAt+18000,Math.max(end,Date.now()+1800))
     if(!last){panel=null;why=b.panelIssue||'找不到可见的聊天区'}
-    else if(last.conflict)why=last.elsewhere?'中间客户行没有选中':'右侧聊天标题与客户不符'
+    else if(last.conflict)why=last.ambiguous?'客户名称相同或截断后无法区分，请展开客户栏':last.elsewhere?'中间客户行没有选中':'右侧聊天标题与客户不符'
     else if(!last.ready)why='右侧聊天仍在加载或内容为空'
     else if(last.sig===before?.sig||last.sig===ctx.last?.sig||last.sig===ctx.last?.initial){
      why=last.identified?'的客户名已核对，但读到的正文和附件标识与切换前相同':'的聊天正文未变化，未验证客户身份'
@@ -321,8 +332,7 @@ async function readCurrent(b){
     i,active:el.matches('[aria-selected=true],[data-selected=true],[aria-current=true]')||/(?:^|[\s_-])(?:active|current|selected|checked|chosen|on)(?:[\s_-]|$)/i.test(String(el.className)),
     visible:el.getClientRects().length>0&&el.getBoundingClientRect().bottom>0&&el.getBoundingClientRect().top<innerHeight
    })).filter(x=>x.visible).sort((x,y)=>Number(y.active)-Number(x.active)).slice(0,36))
-   const active=all.filter(o=>o.active)
-   const candidates=active.length===1?active:all
+   const candidates=all
    const matches=[]
    const first=candidates[0]
    if(first){
@@ -333,7 +343,8 @@ async function readCurrent(b){
      if(s?.ready&&!s.conflict&&s.identified)matches.push(o.i)
      else if(!s&&b.panelIssue)why=b.panelIssue
      else if(s?.busy)why='聊天还没加载完，请稍候再试'
-     else if(s&&!s.identified)why='未匹配到右侧标题，请先在芝麻中间点开一位客户'
+     else if(s?.ambiguous)why='客户名称相同或截断后无法区分，请展开客户栏'
+     else if(s&&!s.identified&&!why.includes('无法区分'))why='未匹配到右侧标题，请先在芝麻中间点开一位客户'
     }
    }
    if(matches.length===1){

@@ -75,7 +75,7 @@ function persist(p){
  db.set('settings',secret(JSON.stringify(c),true));cfg=c
  return mask(cfg)
 }
-const emptyStats=()=>({lastError:'',staff:0,tried:0,materials:0,accepted:0,uploaded:0,pendingFiles:0,gaps:0,unconfirmed:0,noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
+const emptyStats=()=>({lastError:'',progress:[],pictures:0,large:0,staff:0,tried:0,materials:0,accepted:0,uploaded:0,pendingFiles:0,gaps:0,unconfirmed:0,noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
 let run={active:false,phase:'等待任务',paused:false,stop:false,date:'',...emptyStats()},logs=[],preview=null,browser,lock=false,current=null
 function clean(m){
  let s=String(m?.message||m||'错误').split('\n')[0]
@@ -84,6 +84,10 @@ function clean(m){
  return s.replace(/https?:\/\/[^\s]+/gi,'[地址]').replace(/1[3-9]\d{9}/g,'[号码]').slice(0,180)
 }
 function log(v){logs.push(bj().slice(11)+'  '+clean(v));logs=logs.slice(-140)}
+function note(label,details){
+ const line=clean(label+' · '+details)
+ run.progress=[line,...run.progress].slice(0,100)
+}
 function issue(v){run.lastError=clean(v);log(run.lastError)}
 function notify(v){log(v);console.log('NOTICE '+clean(v))}
 const gate=async()=>{while(run.paused&&!run.stop)await sleep(250);if(run.stop)fail('任务已手动停止')}
@@ -104,7 +108,7 @@ async function retry(fn,label){
  }
 }
 function saveReport(outcome){
- const v={...run,employee:undefined,active:false,paused:false,phase:outcome,stamp:bj().replace('T',' ')}
+ const v={...run,progress:undefined,employee:undefined,active:false,paused:false,phase:outcome,stamp:bj().replace('T',' ')}
  db.set('reports',[v,...db.get('reports',[])].slice(0,365))
 }
 const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|'+cfg.mainSheet+'|'+cfg.url.split('?')[0])+d
@@ -142,17 +146,23 @@ async function execute(date,kind){
     const customerLabel=(run.employee||'当前员工')+' · 第 '+rec.position+' 位客户'
     run.tried++
     if(rec.unconfirmed){
-     run.unconfirmed++;run.failed++;issue(rec.reason)
+     run.unconfirmed++;run.failed++;issue(rec.reason);note(customerLabel,rec.reason.replace(customerLabel,'').replace(/^[ ·，]+/,''))
      run.phase=quick?'试切换中':'继续查看下一位'
      continue
     }
     if(quick){run.seen++;run.finished++;continue}
     if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified221|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified223|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
+    const stats=rec.imageStats||{}
+    run.pictures+=stats.found||0;run.large+=stats.opened||0
+    const hint=stats.found?'发现图片 '+stats.found+' 处，取得 '+stats.obtained+' 处，其中大图 '+stats.opened+' 处。':stats.cue?'看到客户提到要求。':''
+    const pending=warnings=>warnings.some(x=>/解析|模糊|文字不足|图片文字太少|超限|无法|明确通知|复核|待核实|加密|未授权|特殊链接|下载失败/.test(x))
+    const summary=details=>note(trial?'当前客户':customerLabel,hint+details)
+
     if(trial){
       run.phase='正在本机分析'
       const answer=await new LocalAnalyzer(c,log).analyze(rec)
@@ -161,12 +171,13 @@ async function execute(date,kind){
       enrich(verified,rec)
       run.accepted=new Set(verified.flatMap(r=>r.fileIndexes)).size
       const warnings=answer.warnings.filter(x=>!/未找到客户ID/.test(x))
+      if(run.accepted&&pending(warnings))run.pendingFiles++
       if(!run.accepted){
        if(warnings.length||rec.files.length)run.pendingFiles++
        else run.noFile++
       }
       const records=verified.slice(0,8).map(row=>['比赛名称','需要制作的内容','必做及选做关系','客户实际委托内容','作品提交截止时间'].map(k=>row[k]&&!/^(未注明|待核实|不详)$/.test(row[k])?k+'　'+clean(row[k]):'').filter(Boolean).join('\n'))
-      preview={summary:'已核对当前对话的可见记录，取得 '+run.materials+' 份材料，核实比赛文件 '+run.accepted+' 份。本次未上传。',warnings,records}
+      preview={summary:hint+'已核对当前对话的可见记录，取得 '+run.materials+' 份材料，核实比赛文件 '+run.accepted+' 份。本次未上传。',warnings,records}
       log(preview.summary);run.finished++;continue
     }
     if(dry){
@@ -175,15 +186,15 @@ async function execute(date,kind){
     }
     if(!rec.files.length){
       const problems=rec.warnings.filter(x=>!/未找到客户ID/.test(x))
-      if(problems.length){run.pendingFiles++;issue(customerLabel+'，'+problems.join('、')+'。未上传');run.failed++}
-      else{run.noFile++;run.finished++;log(customerLabel+'没有附件，跳过')}
+      if(problems.length){run.pendingFiles++;summary(problems.join('、'));issue(customerLabel+'，'+problems.join('、')+'。未上传');run.failed++}
+      else{run.noFile++;run.finished++;summary('可见记录中未找到可读附件');log(customerLabel+' · 可见记录中未找到可读附件，跳过')}
       continue
     }
-    if(!small&&engine.get(doneKey,false)){run.skipped++;run.finished++;log('该客户的本次材料此前已处理，跳过重复上传');continue}
+    if(!small&&engine.get(doneKey,false)){run.skipped++;run.finished++;summary('已处理过相同材料，未重复上传');log('该客户的本次材料此前已处理，跳过重复上传');continue}
     try{
      run.phase='核对比赛文件'
      log(customerLabel+'，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v221|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     const cacheKey='ai|v223|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
      let answer=engine.get(cacheKey,null)
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
@@ -191,9 +202,9 @@ async function execute(date,kind){
        const local=await new LocalAnalyzer(c,log).analyze(rec)
        const accepted=new Set(answer.records.flatMap(r=>r.fileIndexes))
        answer.records.push(...local.records.filter(r=>!accepted.has(r.fileIndexes[0])))
-       answer.warnings=answer.warnings.filter(x=>!/未开启视觉识别|扫描页识别未开启/.test(x))
+       answer.warnings=[...new Set([...answer.warnings.filter(x=>!/未开启视觉识别|扫描页识别未开启/.test(x)),...local.warnings.filter(w=>{const m=w.match(/^第(\d+)份/);return !m||!accepted.has(Number(m[1])-1)})])]
       }
-      if(answer.records.length)engine.put(cacheKey,answer)
+      if(answer.records.length&&!pending(answer.warnings))engine.put(cacheKey,answer)
      }
      const verified=verifiedFiles(answer,rec)
      if(verified.length){
@@ -202,24 +213,33 @@ async function execute(date,kind){
       const accepted=new Set(verified.flatMap(r=>r.fileIndexes)).size
       run.accepted+=accepted
       log(customerLabel+'确认比赛文件 '+accepted+' 份，正在查询已有记录')
+      const outcomes=[]
       if(!initialized){await engine.init();initialized=true}
       for(const r of verified){
        await gate()
        run.phase=c.cloud?'同步飞书':'保存在本机'
        const type=await engine.sync(r,rec.files,date,customer,ref)
        run[type]++
+       outcomes.push(({added:'已新增',updated:'已更新',duplicate:'比赛已登记',review:'年份或同名待核实'})[type]||'已处理')
        log(({added:'新比赛已保存到'+result,updated:'已补充原有比赛',duplicate:'比赛已登记，无需重复上传',review:'材料已收，年份或同名比赛待核实'})[type])
       }
       await engine.refresh()
-     }else if(answer.warnings.some(x=>/解析|模糊|图片文字太少|超限|无法|明确通知|复核|加密|未授权|特殊链接|下载失败/.test(x))){run.pendingFiles++;log('已找到材料，尚未核实比赛名称和要求，暂未上传')}else{run.noFile++;log('材料中没有核实到比赛通知或要求，未上传')}
+      const left=pending(answer.warnings)
+      if(left)run.pendingFiles++
+      summary('核实 '+accepted+' 份，'+[...new Set(outcomes)].join('、')+(left?'，另有材料待核实':''))
+     }else if(pending(answer.warnings)||stats.near||stats.cue){
+       run.pendingFiles++
+       const reason=answer.warnings.find(w=>pending([w]))||'要求附近有资料，尚未核实比赛名称和要求'
+       summary(reason+'，未上传');log(customerLabel+' · '+reason+'，未上传')
+     }else{run.noFile++;summary('已读取，未核实到比赛通知或要求');log(customerLabel+' · 已读取，未核实到比赛通知或要求，未上传')}
      const warnings=answer.warnings.filter(s=>!/未找到客户ID/.test(s)||verified.length)
      if(warnings.length)log('本机提示 · '+warnings.join('，'))
-     if(warnings.some(x=>/下载失败|无法解析|未确认|非链接|聊天内容为空|未授权域名|超时|解析未完成|超限|加密|需另存|ZIP 无法|结构异常/.test(x))){run.failed++;issue('个别附件未读完整，可重试')}
-     else {if(verified.length)engine.put(doneKey,true);run.finished++}
+     if(warnings.some(x=>/下载失败|无法解析|未确认|非链接|图片未读全|聊天内容为空|未授权域名|超时|解析未完成|超限|加密|需另存|ZIP 无法|结构异常/.test(x))){run.failed++;issue('个别附件未读完整，可重试')}
+     else {if(verified.length&&!pending(warnings))engine.put(doneKey,true);run.finished++}
      run.phase='正在查看会话'
     }catch(e){
      if(run.stop)throw e
-     run.failed++;issue('这一条没有完成。'+clean(e))
+     run.failed++;summary('处理未完成。'+clean(e));issue(customerLabel+' · 处理未完成。'+clean(e))
      // Keep later customers and employees independent from a per-record upload failure.
     }
    }
@@ -434,6 +454,7 @@ server.listen(0,'127.0.0.1',async()=>{
    assert.match(shown,/未确认切换/);assert.doesNotMatch(shown,/91403/)
    assert.ok(await p.locator('#switchCheck').isVisible())
    assert.ok(await p.locator('#tryCurrent').isVisible())
+   assert.equal(await p.locator('#customerStatus').count(),1)
    assert.equal((await api({op:'settings'})).value.cfg.historyWait,8)
    assert.deepEqual(err,[])
    await ctx.close()
