@@ -1,4 +1,5 @@
 'use strict'
+const {withDay,visibleControls}=require('./day-guard.js')
 const {crc32}=require('node:zlib')
 const {fromBufferPromise}=require('yauzl')
 const {extname,basename}=require('node:path')
@@ -46,7 +47,8 @@ async function expand(rec,log=()=>{}){
 // Only native same-origin download anchors or explicitly labelled file controls.
 // Accessibility attributes on a containing desktop shell do not establish whether
 // a card is visible. Validate its real geometry and hit target within this chat.
-function cardInfo(el,{root,hover}){
+function cardInfo(el,{root,hover,day}){
+ if(day&&(day.root!==root||!day.nodes.includes(el)))return null
  if(!root?.contains(el)||el===root||el.closest('[hidden],[inert],form,header,footer,nav,[aria-disabled=true],[contenteditable=true],[disabled],[target],input,textarea,[href^="javascript:"]'))return null
  const anchor=el.closest('a[href]')
  const match=/^(?:下载|下载文件|文件下载|下载附件|附件下载|保存到本机|下载原文件|下载原件|立即下载|下载原图|下载到本地|download)$/i
@@ -122,10 +124,10 @@ async function readCards(b,chat,files,warnings,seen,refresh){
    const e=Error('下载附件时无法确认当前客户，已丢弃本次内容');e.historyFailure=true;throw e
   }
  }
- const info=(node,hover=false)=>node.evaluate(cardInfo,{root,hover},{timeout:1050}).catch(()=>null)
+ const info=(node,hover=false)=>withDay(chat,b.scope,day=>node.evaluate(cardInfo,{root,hover,day},{timeout:1050})).catch(()=>null)
  const process=async candidates=>{
-  const max=Math.min(72,await candidates.count())
-  for(let i=0;i<max&&files.length<24;i++){
+  for(const i of await visibleControls(chat,b.scope,candidates,72)){
+   if(files.length>=24)break
    await b.gate()
    const el=candidates.nth(i)
    const found=await info(el)
@@ -176,7 +178,8 @@ async function readCards(b,chat,files,warnings,seen,refresh){
   await process(chat.locator(controls))
   // File attachments with controls mounted only while hovering.
   const cards=chat.locator('.file-card,.file-message,[class*="file-item" i],[class*="fileCard"],[class*="file-wrap" i],[data-filename],[data-file-name]')
-  for(let j=0,max=Math.min(48,await cards.count());j<max&&checked.size<12&&checked.hovered.size<16;j++){
+  for(const j of await visibleControls(chat,b.scope,cards,48)){
+   if(checked.size>=12||checked.hovered.size>=16)break
    const card=cards.nth(j)
    const data=await info(card,true)
    if(!data||checked.has(data.name)||checked.addedNames?.has(data.name)||checked.hovered.has(data.name)||privateName.test(data.name))continue

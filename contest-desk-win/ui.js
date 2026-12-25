@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id)
 const key=location.hash.slice(1)||sessionStorage.getItem('desk')
 if(key){sessionStorage.setItem('desk',key);history.replaceState(null,'','/')}
-let state={},cfg={},headers=[],choice='yesterday',timer,working=false
+let state={},cfg={},headers=[],choice='today',timer,working=false
 const options=['browser','url','archiveDir','aiConsent','sendImages','aiUrl','apiKey','model','clearKey','delay','historyWait','allowedHosts','retries','days']
 const cloud=['feishuUrl','folderToken','appId','appSecret','mainSheet']
 const pickNames={staff:'左边员工行',customers:'“客户”标签',rows:'中间客户行',chat:'右边聊天区',yesterday:'昨天'}
@@ -24,7 +24,7 @@ function fields(ids){return Object.fromEntries(ids.map(k=>[k,$(k).type==='checkb
 async function loadSettings(){
  const ret=await api('settings')
  cfg=ret.cfg;headers=ret.headers
- for(const k of [...options,...cloud,'time','startup','auto']){
+ for(const k of [...options,...cloud,'time','startup','auto','scheduleToday']){
     if($(k).type==='checkbox')$(k).checked=!!cfg[k]
     else $(k).value=cfg[k]??''
  }
@@ -43,7 +43,7 @@ function select(which){
  $('dates').hidden=choice!=='custom'
  if(which!=='custom')$('from').value=$('to').value=state[which]
  const a=$('from').value,b=$('to').value
- $('selectedDate').textContent=(a===b?a:a+' 至 '+b)+'　·　按咨询日选客户，可回看之前发的文件'
+ $('selectedDate').textContent=(a===b?a:a+' 至 '+b)+'　·　只看所选日期的消息和附件，时间按北京时间计算'
 }
 function draw(v){
  const changed=v.today!==state.today
@@ -57,15 +57,16 @@ function draw(v){
  $('seen').textContent=r.seen;$('added').textContent=r.added;$('nothing').textContent=r.noFile
  $('same').textContent=r.duplicate+r.skipped
  $('materialInfo').hidden=!!r.quick||!r.date
- $('materialInfo').textContent=(r.employee||'正在识别员工')+'　·　已尝试 '+(r.tried||0)+' 位客户　·　发现图片 '+(r.pictures||0)+' 处　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.trial?'试读，未上传':r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　未确认切换 '+r.unconfirmed+' 位':'')
+ $('materialInfo').textContent=(r.employee||'正在识别员工')+'　·　已尝试 '+(r.tried||0)+' 位客户　·　发现图片 '+(r.pictures||0)+' 处　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.trial?'试读，未上传':r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　聊天未核实 '+r.unconfirmed+' 位':'')
  $('customerStatus').hidden=r.trial||!r.progress?.length
  $('customerStatus').textContent=(r.progress||[]).join('\n')
+ for(const el of document.querySelectorAll('[data-date],#from,#to'))el.disabled=r.active
  $('tryCurrent').disabled=$('switchCheck').disabled=r.active
  $('tryResult').hidden=!r.trial
- $('tryResult').textContent=!r.trial?'':r.active?'试读当前客户，等候历史记录和附件加载。请勿操作芝麻，本次不上传。':v.preview?[v.preview.summary,...v.preview.records,...v.preview.warnings.slice(0,5),v.preview.records.length?'正式上传请选日期，点蓝色开始按钮。':''].filter(Boolean).join('\n'):'本次试读未完成，未上传。'
+ $('tryResult').textContent=!r.trial?'':r.active?'试读当前客户在 '+r.date+' 的聊天，等待消息和附件加载。请勿操作芝麻，本次不上传。':v.preview?[v.preview.summary,...v.preview.records,...v.preview.warnings.slice(0,5),v.preview.records.length?'正式上传请选日期，点蓝色开始按钮。':''].filter(Boolean).join('\n'):'本次试读未完成，未上传。'
 
  $('switchReport').hidden=!r.quick
- $('switchReport').textContent=r.quick?(r.active?(r.employee?r.employee+' · ':'')+'只核对页面切换，不下载附件…':(r.employee?r.employee+' · ':'')+'试切换已确认 '+r.seen+' 位，未确认 '+r.unconfirmed+' 位。没有下载或上传文件。'+(r.failed?'请看下方跳过原因。':r.seen?'点蓝色按钮正式收集。':'没有可核对的客户。')):''
+ $('switchReport').textContent=r.quick?(r.active?(r.employee?r.employee+' · ':'')+'正在上翻并核对 '+r.date+' 的消息，不下载附件…':(r.employee?r.employee+' · ':'')+'试翻已确认 '+r.seen+' 位，未确认 '+r.unconfirmed+' 位。没有下载或上传文件。'+(r.failed?'请看下方跳过原因。':r.seen?'点蓝色按钮正式收集。':'没有可核对的客户。')):''
  $('start').hidden=$('open').disabled=r.active
  $('pause').hidden=$('stop').hidden=!r.active
  $('pause').textContent=r.paused?'继续':'暂停'
@@ -104,10 +105,12 @@ async function go(b){
    case 'tryCurrent':{
     if(!state.open)throw Error('请先点“打开芝麻”，在中间点开一位有比赛文件的客户')
     $('error').hidden=true
-    message(await api('preview'));break
+    const from=$('from').value
+    if(!from||from>state.today)throw Error('请先选择要试读的日期')
+    message(await api('preview',{from}));break
    }
    case 'switchCheck':{
-    if(!state.open)throw Error('请先点击“打开芝麻”，点开一名有聊天的客户，再回来试切换')
+    if(!state.open)throw Error('请先点击“打开芝麻”，点开一名有聊天的客户，再回来试翻')
     const from=$('from').value
     if(!from||from>state.today)throw Error('请先选好咨询日期')
     $('error').hidden=true
@@ -132,7 +135,7 @@ async function go(b){
      if(b.id==='modelTest'){message(await api('model'));break}
      $('options').close();message('设置已保存');break
    }
-   case 'savePlan':await api('save',{data:fields(['auto','time','startup'])});$('plan').close();message('定时设置已保存');break
+   case 'savePlan':await api('save',{data:fields(['auto','time','startup','scheduleToday'])});$('plan').close();message('定时设置已保存');break
    case 'bind':{
     const data=fields(cloud)
     data.mapping=Object.fromEntries(headers.map((h,i)=>[h,$('col'+i).value.trim()]).filter(x=>x[1]))

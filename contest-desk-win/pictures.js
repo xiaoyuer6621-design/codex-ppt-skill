@@ -1,7 +1,12 @@
 'use strict'
+const {withDay}=require('./day-guard.js')
 // Isolate graphics in the confirmed conversation. No full-screen or full-chat capture.
 // The browser runs this function for inventory and again on the same element at read time.
 async function inspectPictures(chat,request){
+ const day=request?.day
+ if(day&&day.root!==chat)throw Error('会话已隐藏，无法确定图片时间')
+ const owned=day?new Set(day.nodes):null
+ if(request?.inventory)request=null
  const bounds=chat.getBoundingClientRect(),d=chat.ownerDocument,win=d.defaultView
  const nodes=[...chat.querySelectorAll('*')]
  const hidden=n=>{
@@ -22,6 +27,7 @@ async function inspectPictures(chat,request){
   const s=n.textContent?.trim()
   if(!s||s.length>300||!cue.test(s.replace(/\s/g,'')))continue
   const p=n.parentElement
+  if(owned&&!owned.has(p))continue
   if(inside(p,sender+','+forbidden)||hidden(p))continue
   const range=d.createRange();range.selectNodeContents(n)
   const r=range.getBoundingClientRect()
@@ -33,6 +39,7 @@ async function inspectPictures(chat,request){
  const selected=request?[nodes[request.index]]:nodes
  for(let j=0;j<selected.length;j++){
   const n=selected[j]
+  if(owned&&!owned.has(n))continue
   if(!n||n.nodeType!==1||n.matches('span:empty')&&n.offsetWidth<56)continue
   const img=n.tagName==='IMG',canvas=n.tagName==='CANVAS'
   const r=n.getBoundingClientRect()
@@ -102,17 +109,17 @@ async function inspectPictures(chat,request){
  if(request)return null
  return {items,cue:centers.length>0,here:centers.some(onScreen)}
 }
-async function isolatedPixels(chat,item){
- const data=await chat.evaluate(inspectPictures,item,{timeout:2400}).catch(()=>null)
+async function isolatedPixels(chat,item,scope){
+ const data=await withDay(chat,scope,day=>chat.evaluate(inspectPictures,{...item,day},{timeout:2400})).catch(()=>null)
  if(data)return Buffer.from(data,'base64')
  if(!item.center)return null
- const h=await chat.evaluateHandle(inspectPictures,{...item,screen:true},{timeout:1300}).catch(()=>null)
+ const h=await withDay(chat,scope,day=>chat.evaluateHandle(inspectPictures,{...item,screen:true,day},{timeout:1300})).catch(()=>null)
  if(!h)return null
  try{
   const el=h.asElement()
   if(!el)return null
   const raw=await el.screenshot({type:'png',timeout:2000,animations:'disabled'})
-  const valid=await chat.evaluate((root,{index,el})=>root.querySelectorAll('*')[index]===el&&el.isConnected,{index:item.index,el}).catch(()=>false)
+  const valid=await withDay(chat,scope,day=>chat.evaluate((root,{index,el,day})=>root.querySelectorAll('*')[index]===el&&el.isConnected&&(!day||day.root===root&&day.nodes.includes(el)),{index:item.index,el,day})).catch(()=>false)
   return valid&&raw.length<=7*1024*1024?raw:null
  }catch{return null}finally{await h.dispose().catch(()=>{})}
 }

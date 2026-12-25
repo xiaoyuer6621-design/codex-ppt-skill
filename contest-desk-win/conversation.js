@@ -296,7 +296,7 @@ async function switchAndRead(b,row,id,ctx){
    if(ctx.last&&now.sig===ctx.last.sig&&(!now.identified||!now.replaced||now.media))return null
    return q
   }
-  const rec=ctx.preview?{files:[],text:'',warnings:[]}:await b.read(panel,refresh)
+  const rec=ctx.preview&&!b.scope?{files:[],text:'',warnings:[]}:await b.read(panel,refresh,!!ctx.preview)
   await b.gate()
   if(!await verify())return {error:'客户行已更换，本次内容未保存'}
   const after=await snapshot(await currentChat(b,target),target,old,b)

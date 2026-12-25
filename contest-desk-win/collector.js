@@ -1,4 +1,5 @@
 'use strict'
+const {withDay}=require('./day-guard.js')
 const {readCards}=require('./materials.js')
 const {walk,joinHistory}=require('./history.js')
 const {employeeName}=require('./staff.js')
@@ -175,7 +176,7 @@ module.exports=class Collector{
   const c=this.c
   this.delay=Math.max(450,+c.delay||950)
   if(!this.live||!this.p||this.p.isClosed()){
-   await this.open(true)
+   await this.open(!this.showWindow)
    await pause(this.delay)
    if(new URL(this.p.url()).origin!==new URL(c.url).origin)fail('芝麻登录可能过期，请点“打开芝麻”重新登录')
    if(this.c.simple){
@@ -187,6 +188,7 @@ module.exports=class Collector{
     }
    }
   }
+  if(this.showWindow)await this.p.bringToFront().catch(()=>{})
   const s=this.s
   if(!s.staff||!s.customers)fail('没有找到员工或客户列表，请先进入按员工的会话记录')
   await applyDate(this.root(),date,s,this.delay,this.gate)
@@ -273,19 +275,32 @@ module.exports=class Collector{
   if(!staffCount)fail('未找到可用员工，请重新识别左边员工行')
   this.log('员工列表检查结束，共 '+staffCount+' 位员工')
  }
- async read(chat,refresh){
+ async read(chat,refresh,onlyScroll=false){
+  const scope=this.scope
+  const dayStats={date:scope?.date||'',first:'',last:'',screens:0,unknown:0,matched:false}
+  const remember=day=>{
+    if(!day)return
+    if(day.count)dayStats.matched=true
+    const a=day.firstTime,z=day.lastTime
+    if(a&&(!dayStats.first||a<dayStats.first))dayStats.first=a
+    if(z&&(!dayStats.last||z>dayStats.last))dayStats.last=z
+    dayStats.unknown=Math.max(dayStats.unknown,day.undated||0)
+    dayStats.screens++
+  }
   const warnings=[],files=[],links=new Map(),chunks=[],pixels=new Map(),bigPics=new Map()
   let pixelBudget=28*1024*1024
   const pictureRows=new Map(),unresolved=new Set()
   let cue=false,waitedCue=false
   const say=m=>this.log((this.label?this.label+' · ':'')+m)
-  const snap=async()=>chat.evaluate(e=>{
+  const snap=async()=>withDay(chat,scope,day=>chat.evaluate((e,day)=>{
+    if(day&&day.root!==e)throw Error('会话已隐藏，日期范围发生变化')
+    const owned=day?new Set(day.nodes):null
     const hiddenChild=n=>{const a=n.closest('[aria-hidden=true],[inert]');return a&&a!==e&&e.contains(a)}
     const visible=n=>n.isConnected&&n.getClientRects().length&&!n.closest('[hidden]')&&!hiddenChild(n)&&(!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))
     if(!visible(e))throw Error('会话已隐藏，已停止读取')
     let links=[]
     for(let el of e.querySelectorAll('a[href]')){
-      if(!visible(el))continue
+      if(!visible(el)||owned&&!owned.has(el))continue
       if(el.closest('[class*="avatar" i],[class*="emoji" i],[class*="face-icon" i]'))continue
       const href=el.href
       if(!href||href.length>7000&&!/^data:image\/(?:png|jpeg|webp);base64,/i.test(href)||href.length>8*1024*1024||/收款码|付款|转账|二维码|支付凭证|身份证|银行卡|发票|个人简历|报价单|avatar|qrcode/i.test([el.alt,el.title,el.download,el.innerText,href].join(' ')))continue
@@ -294,6 +309,7 @@ module.exports=class Collector{
       if(!el.download&&!/\.(docx?|xlsx?|pptx?|pdf|txt|png|jpe?g|webp|bmp|gif|zip|rtf)(?:[?#\s]|$)|下载|附件/i.test(name+' '+u.pathname))continue
       links.push([u.href,name])
     }
+    if(day)return {lines:day.lines,fromCustomer:day.fromCustomer,links,day:{count:day.count,firstTime:day.firstTime,lastTime:day.lastTime,undated:day.undated}}
     // Exclude inert and hidden panels from both the conversation and attachments.
     const rows=[...e.querySelectorAll('[data-message-id],[data-msg-id],[data-msgid],.msg-item,.message-item,.chat-item')].filter(n=>visible(n))
     let text=e.innerText,customer=''
@@ -308,12 +324,19 @@ module.exports=class Collector{
     }
     const split=x=>x.trim().split(/\r?\n/).map(t=>t.trim()).filter(Boolean)
     return {lines:split(text),fromCustomer:split(customer),links}
-  },undefined,{timeout:2000})
+  },day,{timeout:2500}))
   const cardNames=new Set(),customerChunks=[]
   let previousLines='',previousRequests=''
   const collect=async(fresh,state)=>{
    chat=fresh
+   if(onlyScroll){
+    const range=await chat.evaluate(require('./day.js').inspectDay,scope,{timeout:3500})
+    remember(range)
+    return
+   }
    const a=await snap()
+   remember(a.day)
+   if(scope&&!a.day?.count)return
    if(state.reverse){a.lines.reverse();a.fromCustomer.reverse()}
    const lines=a.lines.join('\n'),requests=a.fromCustomer.join('\n')
    if(lines&&lines!==previousLines){chunks.push(a.lines);previousLines=lines}
@@ -321,7 +344,7 @@ module.exports=class Collector{
    for(const [href,name] of a.links){
     if(links.size<48)links.set(href,{href,name,img:false})
    }
-   const inventory=()=>chat.evaluate(inspectPictures,null,{timeout:3200})
+   const inventory=()=>withDay(chat,scope,day=>chat.evaluate(inspectPictures,day?{inventory:true,day}:null,{timeout:3200}))
    let found=await inventory()
    cue||=found.cue
    if(found.here&&!found.items.some(x=>x.near)&&!waitedCue){
@@ -354,12 +377,22 @@ module.exports=class Collector{
      }
     }
     if(bigPics.has(key)||pixels.has(key)||pixelBudget<10000)continue
-    const pic=await isolatedPixels(chat,item)
+    const pic=await isolatedPixels(chat,item,scope)
     if(pic&&pic.length<=pixelBudget){pixels.set(key,pic);pixelBudget-=pic.length}
    }
    await readCards(this,chat,files,warnings,cardNames,refresh)
   }
   chat=await walk(this,chat,refresh,collect)
+  if(scope){
+   if(!dayStats.matched){
+    const e=Error('未核实到 '+scope.date+' 的消息时间，请核对右侧聊天时间和筛选日期')
+    e.historyFailure=true;throw e
+   }
+   dayStats.summary=scope.date+' · 核对 '+dayStats.screens+' 屏'+(dayStats.first?' · '+dayStats.first+(dayStats.last&&dayStats.last!==dayStats.first?' 至 '+dayStats.last:''):'')+(dayStats.unknown?' · 时间不明的消息已排除':'')
+   say(dayStats.summary)
+   if(dayStats.unknown)warnings.push('部分消息时间无法确认，已排除，待核实')
+   if(onlyScroll)return {text:'',files:[],warnings,dayStats}
+  }
   let text=joinHistory(chunks),budget=36*1024*1024,attempts=0
   const cards=cardNames.size
   budget-=files.reduce((n,f)=>n+f.buffer.length,0)
@@ -438,6 +471,6 @@ module.exports=class Collector{
    if(unresolved.size||imageStats.obtained<imageStats.found)warnings.push('图片未读全，部分图片未能单独取得，待核实')
    if(cue&&!imageStats.near&&!files.length)warnings.push('客户提到要求，未取到对应的图片或文件，待核实')
   }
-  return {text,files,imageStats,warnings:[...new Set(warnings)],...(customerChunks.length?{customerText:joinHistory(customerChunks)}:{})}
+  return {text,files,imageStats,dayStats,warnings:[...new Set(warnings)],...(customerChunks.length?{customerText:joinHistory(customerChunks)}:{})}
  }
 }

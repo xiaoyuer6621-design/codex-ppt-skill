@@ -71,15 +71,18 @@ function rightSide(row,oldPath){
   if(label.length<=260&&/与.{1,110}的聊天/.test(label.replace(/\s/g,'')))cut=Math.max(minLeft,Math.min(cut,q.left-50))
  }
 
+ const messagePart='[data-message-id],[data-msg-id],[data-msgid],[data-messageid],.msg-item,.message-item,.chat-item,.message-bubble,.msg-bubble,.file-card,.file-message,.bubble'
  const check=n=>{
    if(!n||checked.has(n)||!visible(n))return
    checked.add(n)
-   if(n.contains(row)||row.contains(n)||n.matches('body,html,nav,header,footer,script,style,aside,button,input,img,video,a,textarea,iframe,[contenteditable=true]'))return
+   if(n===doc.scrollingElement||n.contains(row)||row.contains(n)||n.matches('body,html,nav,header,footer,script,style,aside,button,input,img,video,a,textarea,iframe,[contenteditable=true]'))return
+   if(n.closest('nav,[role=navigation],[role=menu],.customer-list,.staff-list,.employee-list,.client-list,dialog,[aria-modal=true],[role=dialog]'))return
    const q=rect(n)
    if(q.left<Math.min(cut,minLeft+70)||q.width<Math.min(190,(width-cut)*.46)||q.height<46||q.top<top-15||q.top>=height-22||q.bottom<top+38||q.left>=width-65||q.right<Math.max(minLeft,width*.55))return
    if(n.querySelector('textarea,input[type=password],[contenteditable=true]'))return
    const st=getComputedStyle(n),scroll=/auto|scroll|overlay/.test(st.overflowY)
-   const overflow=n.scrollHeight>n.clientHeight+2
+   const range=Math.max(0,n.scrollHeight-n.clientHeight)
+   const overflow=range>2
    const clipped=st.overflowY==='hidden'&&overflow
    const cls=String(n.className)
    const semantic=/chat|message|msg|session|history|record|dialog|scroll|talk/i.test(cls)
@@ -97,7 +100,12 @@ function rightSide(row,oldPath){
    const score=(front?9+front*1.7:-6)+(q.left>=cut?5:0)+(q.right>width*.78?3:0)+(n===old?(pinned&&(times||pics||msg)?22:1):0)+(scroll?5:0)+((scroll||clipped)&&overflow?6:0)+(semantic?2:0)+
      (times?12+Math.min(5,times):0)+(pics?7:0)+(msg?6:0)+Math.min(q.height/100,5)+Math.min(q.width/140,5)
      -Math.min(9,Math.max(0,q.top-top-46)/24)
-   items.push({n,score,hasMessages:!!(times||pics||msg),hasScroll:scroll||clipped})
+   const inMessage=!!n.closest(messagePart)
+   // A full-height content wrapper may contain every timestamp and look like the
+   // chat itself. Only the viewport with real vertical range can reveal history.
+   const movable=!inMessage&&q.height>=Math.min(120,(height-top)*.25)&&q.width>=Math.min(230,(width-cut)*.42)&&
+    (scroll||clipped)&&(range>2||Math.abs(n.scrollTop)>1)
+   items.push({n,q,score,front,times,inMessage,movable,native:scroll,hasMessages:!!(times||pics||msg),hasScroll:scroll||clipped})
  }
  check(old)
  // Visible points work even on pages without namespaced CSS classes.
@@ -108,12 +116,28 @@ function rightSide(row,oldPath){
  for(const n of doc.querySelectorAll('div,section,ul,ol,main,article,[role=log]')){
   if(!checked.has(n)&&rect(n).left>=minLeft&&rect(n).width>140)check(n)
  }
- for(const p of items){
-  if(items.some(a=>a!==p&&p.n.contains(a.n)&&a.score>=p.score-12&&rect(a.n).height>rect(p.n).height*.6&&a.n.scrollHeight>a.n.clientHeight+1&&/scroll|auto/.test(getComputedStyle(a.n).overflowY)))p.score-=14
-  if(items.some(a=>a!==p&&p.n.contains(a.n)&&a.hasMessages&&a.hasScroll&&rect(a.n).width>=rect(p.n).width*.70&&rect(a.n).height>rect(p.n).height*.62))p.score-=17
- }
  const messages=items.filter(a=>a.hasMessages)
- const reliable=messages.length?messages:items
+ const group=messages.length?messages:items
+ const containers=group.filter(p=>!p.inMessage)
+ const reliable=containers.length?containers:group
+ for(const p of reliable){
+  // Ignore a cached pane still mounted behind its live sibling. A watermark
+  // covering every eligible pane does not by itself disqualify the real one.
+  if(!p.front&&reliable.some(a=>a.front>=3&&!p.n.contains(a.n)&&!a.n.contains(p.n)&&
+    Math.abs(a.q.left-p.q.left)<30&&Math.abs(a.q.top-p.q.top)<35&&a.q.width>=p.q.width*.8&&a.q.height>=p.q.height*.75))p.score-=65
+  // Compare only elements in the *same* subtree. A long unrelated list must
+  // never win merely by having a larger scrollHeight.
+  for(const a of reliable){
+   if(a===p||!a.movable)continue
+   if(a.n.contains(p.n)){
+    if(!p.movable||p.q.width<a.q.width*.56||p.q.height<a.q.height*.32||p.times*2+1<a.times){p.score-=52;break}
+   }else if(p.n.contains(a.n)){
+    if(a.q.width<p.q.width*.56||a.q.height<p.q.height*.32||a.times*2+1<p.times)continue
+    if(a.native||!p.movable){p.score-=52;break}
+   }
+  }
+  if(!p.movable&&reliable.some(a=>a!==p&&p.n.contains(a.n)&&a.hasScroll&&a.q.width>=p.q.width*.70&&a.q.height>p.q.height*.62))p.score-=17
+ }
  const target=reliable.sort((a,b)=>b.score-a.score)[0]?.n
  return target?path(target):''
 }

@@ -44,7 +44,7 @@ console.log=async s=>{
    assert.equal(data['近期截止比赛'][0].距离截止天数,'3')
    assert.equal(data['比赛资料总库'].length,1)
    assert.equal(data['待核实资料'].length,0);assert.equal(count.uploads,1);assert.equal(one.noFile,2)
-   await api('all')
+   await api('all',{from:offset(today(),-1)})
    const two=await waitFor(2)
    assert.equal(two.skipped,2);assert.equal(count.ai,2);assert.equal(count.loaded,2)
    orig('PASS scheduled catch-up, four tables, one row per competition, resume after completed date')

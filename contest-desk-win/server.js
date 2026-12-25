@@ -15,7 +15,7 @@ function secret(encoded,seal){
  if(p.status!==0||!p.stdout.trim())fail('Windows 无法读取本机设置，请切换回原 Windows 用户')
  return seal?p.stdout.trim():Buffer.from(p.stdout.trim(),'base64').toString()
 }
-const defaults={cloud:false,edition:2,url:'',browser:'msedge',allowedHosts:'',selectors:{},delay:900,historyWait:8,feishuUrl:'',appId:'',appSecret:'',folderToken:'',mainSheet:'',mapping:{},model:'',aiUrl:'https://api.openai.com/v1',apiKey:'',time:'01:00',startup:false,auto:false,sendImages:false,aiConsent:false,upload:false,keepFiles:true,archiveDir:path.join(home,'资料'),days:90,retries:2}
+const defaults={cloud:false,edition:2,url:'',browser:'msedge',allowedHosts:'',selectors:{},delay:900,historyWait:8,feishuUrl:'',appId:'',appSecret:'',folderToken:'',mainSheet:'',mapping:{},model:'',aiUrl:'https://api.openai.com/v1',apiKey:'',time:'01:00',scheduleToday:false,startup:false,auto:false,sendImages:false,aiConsent:false,upload:false,keepFiles:true,archiveDir:path.join(home,'资料'),days:90,retries:2}
 const settings=db.get('settings','')
 let cfg={...defaults,...(settings?JSON.parse(secret(settings,false)):{})}
 if(settings){const old=JSON.parse(secret(settings,false));if(!old.edition){cfg.cloud=!!(old.upload&&old.folderToken&&old.appId&&old.appSecret&&old.feishuUrl);cfg.auto=false;db.set('queue',db.get('queue',[]).map(q=>({...q,manual:false})));db.set('settings',secret(JSON.stringify(cfg),true))}}
@@ -71,7 +71,10 @@ function persist(p){
  if(c.keepFiles&&(!path.isAbsolute(c.archiveDir)||c.archiveDir.startsWith('\\\\')))fail('归档目录应为本机绝对路径')
  if(c.auto)verifyConfig(c)
  if(c.startup!==cfg.startup||c.startup)autostart(c.startup)
- if(c.auto&&(!cfg.auto||c.feishuUrl!==cfg.feishuUrl))db.set('start',offset(today(),-1))
+ if(c.auto&&(!cfg.auto||c.feishuUrl!==cfg.feishuUrl||c.scheduleToday!==cfg.scheduleToday)){
+   db.set('start',c.scheduleToday?today():offset(today(),-1))
+   if(c.scheduleToday!==cfg.scheduleToday)db.set('queue',db.get('queue',[]).filter(t=>t.manual))
+ }
  db.set('settings',secret(JSON.stringify(c),true));cfg=c
  return mask(cfg)
 }
@@ -90,7 +93,7 @@ function note(label,details){
 }
 function issue(v){run.lastError=clean(v);log(run.lastError)}
 function notify(v){log(v);console.log('NOTICE '+clean(v))}
-const gate=async()=>{while(run.paused&&!run.stop)await sleep(250);if(run.stop)fail('任务已手动停止')}
+const gate=async()=>{while(run.paused&&!run.stop)await sleep(250);if(run.stop)fail('任务已手动停止');if(run.active&&run.startedDay&&today()!==run.startedDay)fail('已跨过北京时间零点，请重新运行选定日期，避免相对时间发生变化')}
 async function close(){if(browser){await browser.close();browser=null}}
 function session(){if(!browser)browser=new Collector(config(),log,gate);return browser}
 const until=d=>new Date(d+'T'+cfg.time+':00+08:00').getTime()
@@ -115,9 +118,9 @@ const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|
 function verifiedFiles(answer,rec){
  return answer.records.filter(r=>r.比赛名称&&Array.isArray(r.fileIndexes)&&r.fileIndexes.length&&r.fileIndexes.every(i=>Number.isInteger(i)&&rec.files[i]?.buffer?.length&&/\.(docx?|xlsx|pptx|pdf|txt|jpeg|jpg|webp|png)$/i.test(rec.files[i].name)&&Array.isArray(r.fileEvidence)&&r.fileEvidence.some(v=>v.fileIndex===i&&v.title&&v.requirement)))
 }
-async function execute(date,kind){
+async function execute(date,kind,manual=true){
  const trial=kind==='preview',quick=kind==='switchCheck',dry=quick||kind==='scan'||kind==='preview',small=dry||kind==='single'
- run={active:true,paused:false,stop:false,date,phase:quick?'试切换中':dry?'试读中':'正在查看会话',...emptyStats()}
+ run={active:true,paused:false,stop:false,date,startedDay:today(),phase:quick?'试翻中':dry?'试读中':'正在查看会话',...emptyStats()}
  preview=null
  const c=config(),f=c.cloud?new Feishu(c,log):new LocalBook(c,db)
  run.quick=quick;run.trial=trial
@@ -137,8 +140,13 @@ async function execute(date,kind){
  let outcome='未完成',ok=false,initialized=false
  try{
    if(!dry)verifyConfig(c)
-   log(trial?'只试读当前客户，在本机分析，不上传': '咨询日期 '+date+' · '+(dry?'只读':result))
+   log('只核对 '+date+' 的消息和附件 · '+(trial?'试读当前客户，不上传':dry?'只翻看，不下载或上传':result))
+   if(!manual&&browser?.afterTrial)await close()
    const b=session(),unique=new Set()
+   b.afterTrial=false
+   b.scope={date,today:run.startedDay}
+   b.showWindow=manual
+   if(manual&&b.p&&!b.p.isClosed())await b.p.bringToFront().catch(()=>{})
    b.onStaff=(name,n)=>{run.employee=name;run.staff=n}
    for await(let rec of (trial?b.trial():b.scan(date,quick?3:small?1:0,quick))){
     await gate()
@@ -147,13 +155,14 @@ async function execute(date,kind){
     run.tried++
     if(rec.unconfirmed){
      run.unconfirmed++;run.failed++;issue(rec.reason);note(customerLabel,rec.reason.replace(customerLabel,'').replace(/^[ ·，]+/,''))
-     run.phase=quick?'试切换中':'继续查看下一位'
+     run.phase=quick?'试翻中':'继续查看下一位'
      continue
     }
-    if(quick){run.seen++;run.finished++;continue}
+    const readTime=rec.dayStats?.summary||''
+    if(quick){run.seen++;run.finished++;note(customerLabel,readTime||'请核对详细记录');continue}
     if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified223|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified224|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
@@ -161,7 +170,7 @@ async function execute(date,kind){
     run.pictures+=stats.found||0;run.large+=stats.opened||0
     const hint=stats.found?'发现图片 '+stats.found+' 处，取得 '+stats.obtained+' 处，其中大图 '+stats.opened+' 处。':stats.cue?'看到客户提到要求。':''
     const pending=warnings=>warnings.some(x=>/解析|模糊|文字不足|图片文字太少|超限|无法|明确通知|复核|待核实|加密|未授权|特殊链接|下载失败/.test(x))
-    const summary=details=>note(trial?'当前客户':customerLabel,hint+details)
+    const summary=details=>note(trial?'当前客户':customerLabel,(readTime?readTime+'。':'')+hint+details)
 
     if(trial){
       run.phase='正在本机分析'
@@ -177,7 +186,7 @@ async function execute(date,kind){
        else run.noFile++
       }
       const records=verified.slice(0,8).map(row=>['比赛名称','需要制作的内容','必做及选做关系','客户实际委托内容','作品提交截止时间'].map(k=>row[k]&&!/^(未注明|待核实|不详)$/.test(row[k])?k+'　'+clean(row[k]):'').filter(Boolean).join('\n'))
-      preview={summary:hint+'已核对当前对话的可见记录，取得 '+run.materials+' 份材料，核实比赛文件 '+run.accepted+' 份。本次未上传。',warnings,records}
+      preview={summary:(readTime?readTime+'。':'')+hint+'取得 '+run.materials+' 份材料，核实比赛文件 '+run.accepted+' 份。本次未上传。',warnings,records}
       log(preview.summary);run.finished++;continue
     }
     if(dry){
@@ -194,7 +203,7 @@ async function execute(date,kind){
     try{
      run.phase='核对比赛文件'
      log(customerLabel+'，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v223|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     const cacheKey='ai|v224|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
      let answer=engine.get(cacheKey,null)
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
@@ -245,11 +254,11 @@ async function execute(date,kind){
    }
    if(!run.seen&&!run.failed&&small)fail('没有读到客户，请检查日期和登录状态')
    await gate()
-   ok=run.failed===0;outcome=quick?(ok?'试切换结束':'部分切换未确认'):ok?(small?'试读结束':'已完成'):'部分未完成'
-   if(quick)log('试切换已核对 '+run.seen+' 位，未确认 '+run.unconfirmed+' 位，未下载或上传附件')
+   ok=run.failed===0;outcome=quick?(ok?'试翻结束':'部分聊天未核实'):ok?(small?'试读结束':'已完成'):'部分未完成'
+   if(quick)log('试翻已核对 '+run.seen+' 位，未确认 '+run.unconfirmed+' 位，未下载或上传附件')
    if(!dry)log('本次已取得材料 '+run.materials+' 份，核实 '+run.accepted+' 份'+(c.cloud?'，飞书实际接收 '+run.uploaded+' 份':'，仅存本机'))
    if(!ok&&run.unconfirmed&&run.failed===run.unconfirmed){
-     run.lastError='有 '+run.unconfirmed+' 位客户未确认切换，已跳过。'+run.lastError+'。请查看详细记录或重新识别三栏。'
+     run.lastError='有 '+run.unconfirmed+' 位客户未完成聊天及时间核对，已跳过。'+run.lastError+'。请查看详细记录或重新识别三栏。'
    }
    if(ok&&!small&&run.pendingFiles)outcome='已遍历，部分材料待核实'
    if(ok&&!small&&date<today())db.set(scheduledKey(date),true)
@@ -257,10 +266,10 @@ async function execute(date,kind){
  finally{
    await terminate()
    if(!quick&&!trial||run.stop)await close()
-   else if(browser)browser.live=false
+   else if(browser){browser.live=true;browser.afterTrial=true}
    run.phase=outcome;run.active=false;run.paused=false
    if(!dry)saveReport(outcome)
-   if(quick)log('本次为切换检查，收集需点蓝色开始按钮')
+   if(quick)log('本次只翻看聊天和核对时间，收集需点蓝色开始按钮')
    else if(trial)log('试读结束。正式收集时请选好日期并点蓝色按钮')
    else notify(date+' '+outcome+'，查看 '+run.seen+' 位客户，新增 '+run.added+' 场，跳过 '+(run.noFile+run.skipped)+' 条')
  }
@@ -279,14 +288,15 @@ function tick(){
  try{
  if(cfg.auto){
    const d=today(),start=db.get('start',offset(d,-1))
-   let dates=nextDates(start,d,cfg.time,bj().slice(11))
+   const now=bj().slice(11)
+   let dates=cfg.scheduleToday?(now>=cfg.time&&start<=d?[d]:[]):nextDates(start,d,cfg.time,now)
    addDates(dates.filter(x=>!db.get(scheduledKey(x),false)))
    if(dates.length)db.set('start',offset(dates.at(-1),1))
  }
  const list=db.get('queue',[])
  const task=list.find(q=>q.after<=Date.now()&&q.attempt<=cfg.retries&&(q.manual||cfg.auto))
  if(!task)return
- current=execute(task.date,'all').then(ok=>{
+ current=execute(task.date,'all',!!task.manual).then(ok=>{
     const q=db.get('queue',[]).filter(t=>t.date!==task.date)
     if(!ok&&!run.stop){
       task.attempt++;task.after=Date.now()+Math.min(60,5*2**task.attempt)*60000
@@ -360,8 +370,8 @@ async function command(p){
       if(op==='preview'&&!browser?.ctx)fail('请先打开芝麻并点开一位客户')
       if(browser?.ctx)await identify()
       if(!cfg.url)fail('请先打开芝麻并登录')
-      current=execute(isDate(p.from)&&p.from<=today()?p.from:offset(today(),-1),op).finally(()=>current=null)
-      return op==='preview'?'正在试读当前客户，期间请勿操作芝麻。这次不会上传':op==='switchCheck'?'正在试切换前 3 位，不下载、不上传':'已开始单客任务'
+      current=execute(isDate(p.from)&&p.from<=today()?p.from:today(),op).finally(()=>current=null)
+      return op==='preview'?'正在试读当前客户，期间请勿操作芝麻。这次不会上传':op==='switchCheck'?'正在试翻前 3 位，不下载、不上传':'已开始单客任务'
     case 'refresh':{
        const eng=new Engine(config(),db,new Feishu(config(),log),log)
        await eng.init();await eng.refresh();return '已重新计算截止日期及咨询排名'
@@ -375,7 +385,7 @@ async function command(p){
         if(!dates.length)dates=[...new Set(db.get('reports',[]).filter(r=>r.failed>0&&!db.get(scheduledKey(r.date),false)).map(r=>r.date))].slice(0,31)
         if(!dates.length)fail('没有待重试的任务')
       }else{
-        let a=p.from||offset(today(),-1),b=p.to||a
+        let a=p.from||today(),b=p.to||a
         if(!isDate(a)||!isDate(b)||a>b||b>today()||offset(a,30)<b)fail('请选今天或更早的日期，每批最多 31 天')
         for(let d=a;d<=b;d=offset(d,1))dates.push(d)
       }
@@ -428,6 +438,8 @@ server.listen(0,'127.0.0.1',async()=>{
    p.on('pageerror',e=>err.push(e.message))
    await p.goto(origin+'/#'+key)
    await p.waitForFunction(()=>document.getElementById('time')?.value==='01:00',undefined,{timeout:12000})
+   assert.equal(await p.locator('#from').inputValue(),today())
+   assert.match(await p.locator('#switchCheck').innerText(),/试翻/)
    await p.locator('[data-date=today]').click()
    const tod=today()
    assert.equal(await p.locator('#from').inputValue(),tod)

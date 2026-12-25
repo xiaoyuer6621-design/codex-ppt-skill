@@ -1,4 +1,5 @@
 'use strict'
+const {withDay}=require('./day-guard.js')
 // Use only a visible, identified chat image. No URL navigation, remote fetch,
 // credentials or cross-customer cache. The preview is handled in the same tab.
 const attempted=new WeakMap()
@@ -12,7 +13,8 @@ const wait=ms=>new Promise(r=>setTimeout(r,ms))
 function unsafe(msg){const e=Error(msg);e.historyFailure=true;throw e}
 // Run in the frame containing the chat. Always revalidate this exact element
 // after checking the conversation header and before clicking the preview.
-function selectImage(chat,{href,candidate,previous}){
+function selectImage(chat,{href,candidate,previous,day}){
+ if(day&&day.root!==chat)return null
  const doc=chat.ownerDocument
  const blocked='a,button,form,nav,header,footer,[target],[download],[contenteditable=true],[role=link],[role=menuitem],input,[hidden],[inert],[disabled],[aria-disabled=true],[class*="avatar" i],[class*="emoji" i],[class*="face-icon" i],[class*="head-img" i],[class*="headimg" i],[class*="qrcode" i],[class*="payment" i],[class*="sticker" i]'
  const hidden=n=>{const a=n.closest('[aria-hidden=true]');return a&&a!==chat&&chat.contains(a)}
@@ -23,6 +25,7 @@ function selectImage(chat,{href,candidate,previous}){
  const attrs=['onclick','data-href','data-link','data-target','formaction','href','data-action-url','data-jump','data-open-url']
  const choose=candidate?[chat.querySelectorAll('*')[candidate.index]]:chat.querySelectorAll('img')
  for(const img of choose){
+  if(day&&!day.nodes.includes(img))continue
   if(!img||!img.isConnected||img.closest(blocked)||hidden(img))continue
   const kind=candidate?.kind||'img'
   let src=''
@@ -51,7 +54,7 @@ function selectImage(chat,{href,candidate,previous}){
   const customerSide=x<bounds.left+bounds.width*.53&&r.left<bounds.left+bounds.width*.31&&!outgoing
   const sizeOK=r.width>=108&&r.height>=84&&r.width>=r.height*.25&&r.width<=r.height*3.5
   const group=msg&&chat.contains(msg)&&msg!==chat?msg:img.parentElement===chat?img:img.parentElement
-  const adjacent=[group.previousElementSibling,group.nextElementSibling].some(n=>n&&chat.contains(n)&&n.innerText?.length<180&&/按(?:照)?这个要求|比赛要求|参赛要求|照这个做|比赛通知|按这个通知|按图中要求/.test(n.innerText))
+  const adjacent=!day&&[group.previousElementSibling,group.nextElementSibling].some(n=>n&&chat.contains(n)&&n.innerText?.length<180&&/按(?:照)?这个要求|比赛要求|参赛要求|照这个做|比赛通知|按这个通知|按图中要求/.test(n.innerText))
   const intent=candidate?.near===true||adjacent||!!(incoming&&chat.contains(incoming))
   const clickable=/^(?:zoom-in|pointer)$/.test(getComputedStyle(img).cursor)
   if(!marked){
@@ -114,7 +117,7 @@ async function openPreview(b,chat,href,check,candidate){
  const key=candidate?.key||href
  if(visited.size>=12||visited.has(key))return null
  await b.gate()
- const handle=await chat.evaluateHandle(selectImage,{href,candidate},{timeout:1100}).catch(()=>null)
+ const handle=await withDay(chat,b.scope,day=>chat.evaluateHandle(selectImage,{href,candidate,day},{timeout:1100})).catch(()=>null)
  if(!handle)return null
  const target=await handle.getProperty('hit').catch(()=>null)
  const elem=target?.asElement()
@@ -137,7 +140,7 @@ async function openPreview(b,chat,href,check,candidate){
   prior=roots.map(r=>r.url())
   if(await visible())return null
   if(!await check())unsafe('打开通知图片前未能核对客户，已跳过')
-  if(!await chat.evaluate(selectImage,{href,candidate,previous:handle},{timeout:1000}))return null
+  if(!await withDay(chat,b.scope,day=>chat.evaluate(selectImage,{href,candidate,previous:handle,day},{timeout:1000})))return null
   visited.add(key)
   opened=true
   await elem.click({timeout:1400})

@@ -26,7 +26,7 @@ function inspectHistory(e,move){
   return true
  }
  if(move){
-  let to=move==='up'?Math.max(original-amount,0):move==='down'?Math.min(max,original+amount):move==='nudge'?Math.min(9,max):0
+  let to=move==='up'?Math.max(original-amount,0):move==='down'?Math.min(max,original+amount):move==='nudge'?Math.min(9,max):move==='bottom'?max:0
   e.scrollTop=reverse?to-max:to
   return true
  }
@@ -49,7 +49,7 @@ function inspectHistory(e,move){
  })
  const top=Math.max(0,Math.min(max,original))
  const sig=[first,last,full.length,e.scrollHeight,e.childElementCount,e.querySelectorAll('img,a[href],[data-message-id],[data-msg-id]').length].join('|')
- return {sig,busy,empty,pending,end,reverse,top,max,atTop:top<2,atBottom:max-top<2}
+ return {sig,busy,empty,pending,end,reverse,top,max,height:e.clientHeight,atTop:top<2,atBottom:max-top<2}
 }
 function historyFail(message){const e=Error(message);e.historyFailure=true;throw e}
 // Preserve the order of virtualized, overlapping windows. Do not remove repeated
@@ -69,7 +69,30 @@ function joinHistory(parts){
  return lines.join('\n').trim()
 }
 async function walk(b,initial,refresh,capture){
+ const scope=b.scope?.date?{date:b.scope.date,today:b.scope.today}:null
+ const inspectDay=scope?require('./day.js').inspectDay:null
  let chat=initial,historyPages=0,steps=0,upComplete=false
+ // A manually marked panel can wrap a nested scrolling list. Restrict the
+ // fallback to one unambiguous full-size descendant with message timestamps.
+ const inner=async root=>{
+  if(!scope||!root||!root.locator)return root
+  const index=await root.evaluate(el=>{
+   const cs=getComputedStyle(el)
+   if(/scroll|auto|overlay/.test(cs.overflowY)&&el.scrollHeight>el.clientHeight+2)return -1
+   const area=el.getBoundingClientRect()
+   const list=[...el.querySelectorAll('*')],matches=[]
+   for(const [i,n] of list.entries()){
+    if(n.clientHeight<Math.max(90,area.height*.53)||n.clientWidth<area.width*.62||n.scrollHeight<=n.clientHeight+2)continue
+    if(n.matches('input,textarea,[contenteditable=true],iframe,form,nav,video')||n.closest('dialog,[role=dialog],.modal,[hidden]'))continue
+    if(!/scroll|auto|overlay/.test(getComputedStyle(n).overflowY)||!n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
+    if(!n.querySelector('[data-message-id],[data-msg-id],.msg-item,.message-item,.chat-item')&&!/\d{1,2}:\d\d/.test(n.innerText||''))continue
+    matches.push(i)
+   }
+   return matches.length===1?matches[0]:-1
+  },undefined,{timeout:1000}).catch(()=>-1)
+  return index<0?root:root.locator('*').nth(index)
+ }
+ chat=await inner(initial)
  const waitTop=Math.round(Math.min(30,Math.max(5,Number(b.c?.historyWait)||8))*1000)
  const maxLoad=Math.max(30000,waitTop+12000)
  const tag=b.label?b.label+' · ':''
@@ -91,16 +114,21 @@ async function walk(b,initial,refresh,capture){
     if(refresh&&Date.now()-lastCheck>800){
      lastCheck=Date.now()
      const q=await refresh()
-     if(q)chat=q
+     if(q)chat=await inner(q)
     }
    }else{
     if(prev!==s.sig){sameSince=Date.now();prev=s.sig}
     else if(Date.now()-sameSince>=(loadingSeen?500:175)){
      const checked=refresh?await refresh():chat
      if(checked){
-      chat=checked
+      chat=refresh?await inner(checked):checked
       const now=await inspect('')
-      if(now&&!now.busy&&!now.empty&&now.sig===s.sig&&Math.abs(now.top-s.top)<2)return now
+      if(now&&!now.busy&&!now.empty&&now.sig===s.sig&&Math.abs(now.top-s.top)<2){
+       if(!scope)return now
+       const day=await chat.evaluate(inspectDay,scope,{timeout:2600}).catch(()=>null)
+       const check=day&&await inspect('')
+       if(check&&!check.busy&&check.sig===now.sig&&Math.abs(check.top-now.top)<2)return {...check,day}
+      }
      }
      generation++;loadingSeen=true;prev='';sameSince=Date.now()
     }
@@ -152,16 +180,79 @@ async function walk(b,initial,refresh,capture){
   }
   return false
  }
- log('正在向上翻到最早的聊天记录')
+ let up=0,down=0,scopedBeginning=false,hitPrior=false,readDay=false
+ const when=d=>{
+  if(!d)return ''
+  const a=d.visibleFirstTime,z=d.visibleLastTime
+  if(a||z)return '，'+scope.date+' '+(a||z)+(a&&z&&a!==z?' 至 '+z:'')
+  if(d.visibleCount)return '，看到 '+scope.date+' 的消息'
+  if(d.visibleBefore)return '，看到早于 '+scope.date+' 的消息'
+  if(d.visibleAfter)return '，看到晚于 '+scope.date+' 的消息'
+  return '，这段暂未显示可核实的时间'
+ }
+ // Use a real wheel in the right panel, with overlap for items at a page
+ // edge. Only fall back to setting the scroll offset when the wheel stalled.
+ const traverse=async(before,direction)=>{
+  await b.gate()
+  const rising=direction==='up',sign=rising?-1:1
+  const distance=Math.min(Math.max(28,Math.floor(before.height*.61)),rising?before.top:before.max-before.top)
+  const sent=await wheel(sign*distance)
+  if(!sent)await move(direction)
+  let next=await stable()
+  if(sent&&next.sig===before.sig&&Math.abs(next.top-before.top)<1){
+   await move(direction)
+   next=await stable()
+  }
+  const pixels=Math.round(sign*(next.top-before.top))
+  if(next.max===before.max&&pixels>0){
+   const counter=rising?++up:++down
+   log((rising?'右侧上翻':'向下核对')+'第 '+counter+' 次，移动 '+pixels+' 像素'+when(next.day))
+  }else if(next.sig!==before.sig){
+   log('聊天列表已更新，重新核对位置'+when(next.day))
+  }else log('右栏暂未移动，正在复核可滚动区域')
+  return next
+ }
+ log(scope?'只查看 '+scope.date+' 的聊天，正在定位最新消息':'正在向上翻到最早的聊天记录')
  let state=await stable(),clicks=0,lastPage='',lastAt=Date.now(),nudged=false
+ if(scope){
+  if(!state.atBottom){
+   await move('bottom')
+   state=await stable()
+   for(let attempt=0;attempt<3&&!state.atBottom;attempt++){
+    await move('bottom');state=await stable()
+   }
+   if(!state.atBottom)historyFail('右侧聊天未能定位到最新消息，待重试')
+  }
+  if(state.max<2)log('当前聊天不足一屏，正在核查是否还有更早消息'+when(state.day))
+  else log('已到右侧聊天底部，准备逐段上翻'+when(state.day))
+  // The title can change before the most recent messages are painted.
+  if(!state.day.count&&(!state.day.latest||state.day.latest<scope.date)){
+   log('暂未看到指定日期，等待该客户的聊天加载')
+   const start=Date.now()
+   while(Date.now()-start<waitTop&&!state.day.count&&(!state.day.latest||state.day.latest<scope.date)){
+    await pause(350);state=await stable()
+    if(!state.atBottom){await move('bottom');state=await stable()}
+    // Do not block a wheel-only history loader on a short, undated page.
+    if(state.atTop&&!state.day.latest&&Date.now()-start>1500)break
+   }
+  }
+ }
  let stalled=0,signalSent=false,firstLoad=0,revision=generation
  while(steps++<1800){
   await b.gate()
+  if(scope&&state.day.visibleBefore){
+   upComplete=true;hitPrior=true
+   log('已到 '+scope.date+' 的起点，排除更早日期的消息和附件')
+   break
+  }
   if(!state.atTop){
    const previous=state
-   if(stalled&&await wheel(-220))await pause(120)
-   else await move('up')
-   state=await stable()
+   if(scope)state=await traverse(previous,'up')
+   else{
+    if(stalled&&await wheel(-220))await pause(120)
+    else await move('up')
+    state=await stable()
+   }
    stalled=state.sig===previous.sig&&Math.abs(state.top-previous.top)<1?stalled+1:0
    if(stalled>=3)historyFail('聊天区无法继续向上翻，待重试')
    lastPage='';continue
@@ -182,6 +273,7 @@ async function walk(b,initial,refresh,capture){
    await pause(260)
   }else if(!clicks&&!signalSent){
    signalSent=true
+   if(scope)log('已到当前顶部，再等 '+Math.round(waitTop/1000)+' 秒确认是否还有消息')
    if(!await wheel(-150))await inspect('signal')
    lastAt=Date.now()
   }else if(!clicks&&!nudged&&Date.now()-lastAt>1250){
@@ -205,14 +297,15 @@ async function walk(b,initial,refresh,capture){
   state=next
  }
  if(!upComplete)historyFail('尚未确认聊天开头，保留待重试')
- if(!state.end)log('已到当前可见顶部，等待后未发现更早记录，开始顺序核对')
+ if(!state.end&&!hitPrior)log('已到当前可见顶部，等待后未发现更早记录，开始顺序核对')
  // Re-check the owner immediately before each window and after the final
  // refresh. Do not submit any material if the original top becomes stale.
  let prior='',windows=0,stuck=0
  for(let i=0;i<1800;i++){
   await b.gate()
   const now=await stable()
-  if(!windows&&(!now.atTop||now.sig!==state.sig))historyFail('开始读取时又出现更早消息，需重新核对')
+  if(!scopedBeginning&&(!now.atTop&&!(scope&&now.day.visibleBefore)||now.sig!==state.sig))historyFail('开始读取时又出现更早消息，需重新核对')
+  scopedBeginning=true
   state=now
   const sig=state.sig+'|'+Math.round(state.top)
   if(sig===prior&&!state.atBottom){
@@ -221,18 +314,26 @@ async function walk(b,initial,refresh,capture){
    continue
   }
   prior=sig;stuck=0
-  await capture(chat,state)
-  windows++
+  if(!scope||state.day.visibleCount||state.day.count&&!state.day.visibleBefore&&!state.day.visibleAfter){
+   await capture(chat,state)
+   windows++;readDay=true
+  }
+  if(scope&&state.day.visibleAfter&&readDay){
+   log('已到 '+scope.date+' 的结束位置，共核对 '+windows+' 段，跳过之后的日期')
+   return chat
+  }
   if(state.atBottom){
    await pause(520)
    const tail=await stable()
    if(tail.atBottom&&state.sig===tail.sig){
-    log('已核对到对话末尾，共查看 '+windows+' 段')
+    if(scope&&!readDay)historyFail('无法核实 '+scope.date+' 的聊天时间，未读取其他日期的资料，待重试')
+    log(scope?'已核对 '+scope.date+' 的聊天 '+windows+' 段，实际上翻 '+up+' 次':'已核对到对话末尾，共查看 '+windows+' 段')
     return chat
    }
    continue
   }
-  await move('down')
+  if(scope)await traverse(state,'down')
+  else await move('down')
  }
  historyFail('还没有核对到对话末尾，保留待重试')
 }
