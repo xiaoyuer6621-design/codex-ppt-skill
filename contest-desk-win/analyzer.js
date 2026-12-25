@@ -115,8 +115,8 @@ async function extract(name,buf,pictures) {
     const pdfjs=await import('pdfjs-dist/legacy/build/pdf.mjs');
     const root=path.dirname(require.resolve('pdfjs-dist/package.json'));
     const task=pdfjs.getDocument({data:new Uint8Array(raw),isEvalSupported:false,enableXfa:false,disableFontFace:true,
-      maxImageSize:18e6, cMapUrl:path.join(root,'cmaps')+path.sep,cMapPacked:true,
-      standardFontDataUrl:path.join(root,'standard_fonts')+path.sep,verbosity:0});
+      maxImageSize:18e6, cMapUrl:path.join(root,'cmaps').replaceAll('\\','/')+'/',cMapPacked:true,
+      standardFontDataUrl:path.join(root,'standard_fonts').replaceAll('\\','/')+'/',verbosity:0});
     try {
       const doc=await task.promise;
       for(let i=1;i<=doc.numPages;i++){
@@ -184,7 +184,7 @@ async function extract(name,buf,pictures) {
 if(!isMainThread && workerData?.kind==='contest.extract'){
   const d=workerData;
   extract(d.name,Buffer.from(d.bytes),d.pictures).then(result=>parentPort.postMessage(result))
-    .catch(()=>parentPort.postMessage({text:'',images:[],warnings:['无法解析，可能已加密、损坏或超出限制']}));
+    .catch(err=>{if(process.env.CONTEST_TEST==='1')console.error(err.stack);parentPort.postMessage({text:'',images:[],warnings:['无法解析，可能已加密、损坏或超出限制']})});
 }
 function readFile(name,bytes,pictures){
   return new Promise((resolve,reject)=>{

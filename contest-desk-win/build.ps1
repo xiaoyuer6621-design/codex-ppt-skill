@@ -8,5 +8,6 @@ $csc="$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if($LASTEXITCODE -ne 0){throw 'C# compilation failed'}
 Check-Node tests/feishu.cjs
 Check-Node tests/browser.cjs
-Check-Node tests/ai.cjs
+$env:CONTEST_TEST='1'
 Check-Node tests/logic.cjs
+Check-Node tests/ai.cjs
