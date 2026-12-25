@@ -91,8 +91,17 @@ function rightSide(row,oldPath){
    if(txt)pos.selectNodeContents(txt)
    const b=txt?pos.getBoundingClientRect():rect(el)
    if(b.left<minLeft||b.right>width+24||b.width<1||b.height<1||b.bottom<=top||b.top>=height)return
-   const t=doc.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2)
-   if(!t||!(el.contains(t)||t.contains(el)))return
+   // Text nodes in a covered scroller still have rectangles, even outside
+   // that scroller. The document body behind them is not evidence of visibility.
+   const x=(b.left+b.right)/2,y=(b.top+b.bottom)/2
+   if(y<=top||y>=height||x<minLeft||x>=width)return
+   for(let p=el.parentElement;p&&p!==doc.body;p=p.parentElement){
+    const st=getComputedStyle(p),r=rect(p)
+    if(st.overflowY!=='visible'&&(y<r.top||y>=r.bottom))return
+    if(st.overflowX!=='visible'&&(x<r.left||x>=r.right))return
+   }
+   const t=doc.elementFromPoint(x,y)
+   if(!t||!el.contains(t))return
    found.add(el)
    for(let p=el;p&&p!==doc.body&&!p.contains(row);p=p.parentElement)stamps.set(p,(stamps.get(p)||0)+1)
   }
@@ -157,8 +166,13 @@ function rightSide(row,oldPath){
  for(const n of doc.querySelectorAll('div,section,ul,ol,main,article,[role=log]')){
   if(!checked.has(n)&&rect(n).left>=minLeft&&rect(n).width>140)check(n)
  }
- const messages=items.filter(a=>a.hasMessages)
- const group=preferTimed?messages.filter(a=>a.timed):messages.length?messages:items
+ // Do not fall back to an old conversation during the blank/loading
+ // stage of its foreground replacement. A watermark is not a replacement.
+ const active=items.filter(p=>p.front||!items.some(a=>a!==p&&a.front>=3&&a.hasScroll&&
+   !p.n.contains(a.n)&&!a.n.contains(p.n)&&Math.abs(a.q.left-p.q.left)<30&&
+   Math.abs(a.q.top-p.q.top)<35&&a.q.width>=p.q.width*.8&&a.q.height>=p.q.height*.75))
+ const messages=active.filter(a=>a.hasMessages)
+ const group=preferTimed?messages.filter(a=>a.timed):messages.length?messages:active
  const containers=group.filter(p=>!p.inMessage)
  const reliable=containers.length?containers:group
  for(const p of reliable){
