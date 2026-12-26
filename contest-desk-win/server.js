@@ -15,6 +15,8 @@ function secret(encoded,seal){
  if(p.status!==0||!p.stdout.trim())fail('Windows 无法读取本机设置，请切换回原 Windows 用户')
  return seal?p.stdout.trim():Buffer.from(p.stdout.trim(),'base64').toString()
 }
+const drive=new (require('./drive-session.js'))(db,secret)
+const cloudClient=c=>drive.attach(c,new Feishu(c,log))
 const defaults={cloud:false,baidu:true,edition:2,url:'',browser:'msedge',allowedHosts:'',selectors:{},delay:900,historyWait:8,feishuUrl:'',appId:'',appSecret:'',folderToken:'',mainSheet:'',mapping:{},model:'',aiUrl:'https://api.openai.com/v1',apiKey:'',time:'01:00',scheduleToday:false,startup:false,auto:false,sendImages:false,aiConsent:false,upload:false,keepFiles:true,archiveDir:path.join(home,'资料'),days:90,retries:2}
 const settings=db.get('settings','')
 let cfg={...defaults,...(settings?JSON.parse(secret(settings,false)):{})}
@@ -87,6 +89,7 @@ function persist(p){
    db.set('start',c.scheduleToday?today():offset(today(),-1))
    if(c.scheduleToday!==cfg.scheduleToday)db.set('queue',db.get('queue',[]).filter(t=>t.manual))
  }
+ drive.resetIfChanged(cfg,c)
  db.set('settings',secret(JSON.stringify(c),true));cfg=c
  return mask(cfg)
 }
@@ -134,7 +137,7 @@ function holdBatch(){
 function status(){
  const next=until(today())>Date.now()?today():offset(today(),1)
  const pendingFiles=cfg.cloud?new Engine(config(),db,null,log).pendingCount():0
- return {run,logs,preview,baidu:cfg.baidu,pendingFiles,frameOffer:frameStatus(),holdBatch:holdBatch(),open:!!browser?.p&&!browser.p.isClosed(),today:today(),cloud:cfg.cloud,reports:db.get('reports',[]).slice(0,40),auto:cfg.auto,time:cfg.time,next:cfg.auto?next+' '+cfg.time:'定时未开启',yesterday:offset(today(),-1),pending:db.get('queue',[]),busy:lock}
+ return {run,logs,preview,personal:drive.state(cfg),baidu:cfg.baidu,pendingFiles,frameOffer:frameStatus(),holdBatch:holdBatch(),open:!!browser?.p&&!browser.p.isClosed(),today:today(),cloud:cfg.cloud,reports:db.get('reports',[]).slice(0,40),auto:cfg.auto,time:cfg.time,next:cfg.auto?next+' '+cfg.time:'定时未开启',yesterday:offset(today(),-1),pending:db.get('queue',[]),busy:lock}
 }
 async function retry(fn,label){
  for(let i=0;;i++){
@@ -167,7 +170,7 @@ function geometryText(source){
   }
   if(values.length===parts.length)summary.push(field+' '+values.join(field==='窗口'||field==='页面'?'×':','))
  }
- return summary.length?'助手 2.3.2 · '+summary.join(' · '):''
+ return summary.length?'助手 2.3.3 · '+summary.join(' · '):''
 }
 const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|'+cfg.mainSheet+'|'+cfg.url.split('?')[0])+d
 function verifiedFiles(answer,rec){
@@ -190,7 +193,7 @@ async function execute(date,kind,manual=true){
  logs=[]
  run={active:true,paused:false,stop:false,date,mode,startedDay:today(),phase:quick?'试翻中':dry?'试读中':'正在查看会话',...emptyStats()}
  preview=null
- const c=config(),f=c.cloud?new Feishu(c,log):new LocalBook(c,db)
+ const c=config(),f=c.cloud?cloudClient(c):new LocalBook(c,db)
  run.quick=quick;run.trial=trial;run.selected=selected
  run.destination=trial?'试读':c.cloud?'飞书':'本机'
  if(c.cloud&&!dry){
@@ -365,7 +368,7 @@ async function execute(date,kind,manual=true){
        run.deferred=engine.deferred
        if(engine.deferred>before){
         outcomes.push('已登记，原件待补传')
-        if(selected)preview.warnings.unshift('飞书拒绝写入原件文件夹（1061004）。比赛已登记，原件已存本机，授权后请点“补传原件”。')
+        if(selected)preview.warnings.unshift((engine.reauth?'本人授权需要更新。':'飞书拒绝写入原件文件夹（1061004）。')+'比赛已登记，原件已存本机，授权后请点“补传原件”。')
        }
        run[type]++
        outcomes.push(({added:'已新增',updated:'已更新',duplicate:'比赛已登记',review:'年份或同名待核实'})[type]||'已处理')
@@ -424,7 +427,7 @@ function addDates(dates){
  db.set('queue',items)
 }
 function tick(){
- if(test||shuttingDown||lock||current||run.active)return
+ if(test||shuttingDown||lock||current||run.active||drive.waiting())return
  if(browser?.p?.isClosed()&&!browser?.ctx?.pages().length)browser=null
  if(browser&&!browser.live||holdBatch())return
  try{
@@ -453,12 +456,14 @@ function tick(){
 async function command(p){
  const op=p.op
  if(op==='status')return status()
+ if(op==='userDriveCancel'){drive.cancel(p.nonce);return true}
  if(op==='settings')return {cfg:mask(cfg),headers:headers[MAIN]}
  if(op==='pause'||op==='resume'||op==='stop'){
    if(op==='stop'){run.stop=true;if(!run.trial&&!run.quick&&!run.selected)db.set('queue',[]);if(browser&&run.active)await close()}
    run.paused=op==='pause';return '指令已接收'
  }
  if(lock||run.active||current)fail('已有任务运行，请等待完成或先停止')
+ if(drive.waiting()&&!['userDrivePoll','userDriveStart','userDriveOff'].includes(op))fail('请先完成或取消飞书本人授权')
  lock=true
  try{
    run.stop=false;run.paused=false
@@ -512,16 +517,21 @@ async function command(p){
      persist({selectors,url:info.url});browser.c=config();browser.s=selectors
      return selector
     }
+    case 'userDriveStart':{
+     return await drive.start(config(),p.remember===true)
+    }
+    case 'userDrivePoll':return await drive.poll(config(),p.nonce)
+    case 'userDriveOff':drive.off();return '已清除本机保存的本人授权，恢复应用上传。'
     case 'retryFiles':{
      if(!cfg.cloud)fail('请先连接飞书')
-     const c=config(),eng=new Engine(c,db,new Feishu(c,log),log)
+     const c=config(),eng=new Engine(c,db,cloudClient(c),log)
      if(!eng.pendingCount())fail('当前表格没有待补传的原件')
      await eng.init()
      const r=await eng.retryFiles()
      if(!r.remaining&&run.deferred){
       run.deferred=0
       if(run.phase==='已登记，原件待补传')run.phase='原件已补传'
-      if(preview)preview.warnings=preview.warnings.filter(x=>!x.includes('1061004'))
+      if(preview)preview.warnings=preview.warnings.filter(x=>!x.includes('1061004')&&!x.includes('本人授权需要更新'))
      }
      const msg='已补传 '+r.sent+' 份，剩余 '+r.remaining+' 份。'+(r.remaining?'请查看详细记录。':'')
      log(msg)
@@ -533,6 +543,10 @@ async function command(p){
      if(!appId||!folderToken)fail('请填写应用 ID 和存放原件的飞书文件夹链接')
      const appSecret=supplied||(appId===cfg.appId?cfg.appSecret:'')
      if(!appSecret)fail('请为这个应用填写配套的密钥')
+     if(drive.state(cfg).enabled){
+      if(appId!==cfg.appId||appSecret!==cfg.appSecret||folderToken!==cfg.folderToken)fail('已更改目录或应用。请先保存新设置，再为新目录单独授权。')
+      return await drive.test(cloudClient(config()))
+     }
      const response=await new Feishu({appId,appSecret,folderToken}).checkDrive()
      return {...response,changed:!cfg.cloud||appId!==cfg.appId||appSecret!==cfg.appSecret||folderToken!==cfg.folderToken}
     }
@@ -641,6 +655,35 @@ server.listen(0,'127.0.0.1',async()=>{
    await p.locator('#cloudPanel[open] #bind').waitFor({state:'visible',timeout:6000})
    assert.equal(await p.locator('#bind').isVisible(),true)
    assert.equal(await p.locator('#checkDrive').isVisible(),true)
+   assert.equal(await p.locator('#userDriveStart').isVisible(),true)
+   assert.equal(await p.locator('#driveRemember').isChecked(),false)
+   assert.ok((await api({op:'userDriveStart'})).error?.includes('请先保存'))
+   assert.equal((await api({op:'status'})).value.personal.enabled,false)
+   // Exercise opening, cancellation and successful UI transitions without a real account.
+   const actions=await p.evaluate(async()=>{
+    const realApi=api,open=window.open,settings=cfg,ops=[]
+    try{
+     cfg={...settings,cloud:true,hasSecret:true}
+     window.open=()=>null
+     api=async(op,data)=>{
+      if(op==='status')return realApi(op,data)
+      ops.push(op)
+      if(op==='userDriveStart')return {code:'DEMO',nonce:'fixture',url:'https://accounts.feishu.cn/oauth/v1/device/verify?user_code=DEMO',wait:60000}
+      if(op==='userDrivePoll')return {ok:true,personal:true,message:'本人上传测试通过'}
+      if(op==='userDriveCancel')return true
+      throw Error('Unexpected action')
+     }
+     await beginPersonal()
+     if($('grantPanel').hidden||$('grantCode').textContent!=='DEMO'||!$('checkDrive').disabled)throw Error('Grant not shown')
+     clearDriveReport()
+     if(!$('grantPanel').hidden||$('grantLink').hasAttribute('href')||$('grantCode').textContent)throw Error('Grant not cleared')
+     await beginPersonal()
+     await pollPersonal(accountFlow)
+     if(!$('grantPanel').hidden||$('driveReport').hidden||!$('driveReport').textContent.includes('通过')||$('checkDrive').disabled)throw Error('Grant did not finish')
+     return ops
+    }finally{clearDriveReport();cfg=settings;window.open=open;api=realApi}
+   })
+   assert.deepEqual(actions,['userDriveStart','userDriveCancel','userDriveStart','userDrivePoll'])
    await p.locator('#checkDrive').click()
    await p.waitForFunction(()=>document.getElementById('driveReport').textContent.includes('请填写'),undefined,{timeout:5000})
    await p.locator('#folderToken').fill('demo')
@@ -663,7 +706,7 @@ server.listen(0,'127.0.0.1',async()=>{
    assert.ok(await p.locator('#tryCurrent').isVisible())
    assert.equal(await p.locator('#customerStatus').count(),1)
    const measurements=geometryText({窗口:[1440,880],客户栏:[410,612],内嵌:4,命中:[2,7,3],滚动区:[612,110,795,680,920],时间:[5,4],标题:'示例联系人',页面:[1,'https://example.invalid/'],滚动距离:12345678901,日志:'合成正文'})
-   assert.equal(measurements,'助手 2.3.2 · 窗口 1440×880 · 客户栏 410,612 · 内嵌 4 · 命中 2,7,3 · 滚动区 612,110,795,680,920 · 时间 5,4')
+   assert.equal(measurements,'助手 2.3.3 · 窗口 1440×880 · 客户栏 410,612 · 内嵌 4 · 命中 2,7,3 · 滚动区 612,110,795,680,920 · 时间 5,4')
    assert.equal(geometryText('包含潜在敏感内容的原始日志'),'')
    const copied=await p.evaluate(async geometry=>{
     let value=''

@@ -21,8 +21,80 @@ async function api(op,args={}){
  return data.value
 }
 function fields(ids){return Object.fromEntries(ids.map(k=>[k,$(k).type==='checkbox'?$(k).checked:$(k).value.trim()]))}
-let driveRevision=0
+let driveRevision=0,accountFlow=null
+function identityStatus(v){
+ const s=v.personal||{}
+ $('driveMode').textContent=s.enabled?(s.expired?'本人授权已过期，请重新授权':s.renew?'本人上传已启用 · 已在本机加密记住':'本人上传已启用 · 仅在本次运行的授权有效期内生效'):'当前由应用上传原件'
+ $('userDriveOff').hidden=!s.enabled
+ $('pendingTip').textContent=s.enabled&&!s.expired?'本人授权已启用，点下方按钮补传，无需重读聊天。':'应用无法上传时，可在飞书设置里点“用我的飞书账号上传”。测试通过后回到这里补传，无需重读聊天。'
+}
+function endGrant(cancel=true){
+ const a=accountFlow
+ accountFlow=null
+ clearTimeout(a?.timer)
+ $('grantPanel').hidden=true
+ $('grantOptions').hidden=false
+ $('grantLink').removeAttribute('href')
+ $('grantCode').textContent=''
+ for(const k of ['bind','localOnly','checkDrive'])$(k).disabled=false
+ if(cancel&&a)api('userDriveCancel',{nonce:a.nonce}).catch(()=>{})
+}
+function grantMessage(msg,ok=false){
+ const area=$('driveReport')
+ area.className=ok?'hint':'note';area.hidden=false
+ area.textContent=msg
+ area.scrollIntoView({block:'nearest'})
+}
+async function pollPersonal(a){
+ if(a!==accountFlow)return
+ try{
+  const r=await api('userDrivePoll',{nonce:a.nonce})
+  if(a!==accountFlow)return
+  if(r.pending){a.timer=setTimeout(()=>pollPersonal(a),r.wait+120);return}
+  endGrant(false)
+  $('driveRemember').checked=false
+  grantMessage([r.message,r.code&&'错误码 '+r.code,r.logId&&'飞书日志号　'+r.logId].filter(Boolean).join('\n'),r.ok)
+  refresh().catch(()=>{})
+ }catch(e){
+  if(a!==accountFlow)return
+  endGrant()
+  grantMessage(e.message)
+ }
+}
+async function beginPersonal(){
+ clearDriveReport()
+ const revision=driveRevision,panel=$('cloudPanel')
+ panel.querySelector('.result').textContent=''
+ if(!cfg.cloud||!cfg.hasSecret)return grantMessage('请先填写飞书设置并点“连接并启用上传”。')
+ if(cloud.some(k=>$(k).value.trim()!==String(cfg[k]??'')))return grantMessage('设置尚未保存。请先连接并保存，或关闭设置重新打开，用原来的目录授权。')
+ let popup=null,flow=null
+ try{popup=window.open('about:blank','_blank');if(popup)popup.opener=null}catch{}
+ grantMessage('正在连接飞书授权页…',true)
+ try{
+  flow=await api('userDriveStart',{remember:$('driveRemember').checked})
+  if(revision!==driveRevision||!panel.open){
+   popup?.close();await api('userDriveCancel',{nonce:flow.nonce});return
+  }
+  const u=new URL(flow.url)
+  if(u.origin!=='https://accounts.feishu.cn'||u.username||u.password||u.pathname!=='/oauth/v1/device/verify')throw Error('未通过飞书地址检查，请重新授权。')
+  const a=accountFlow={nonce:flow.nonce}
+  $('driveReport').hidden=true
+  $('grantCode').textContent=flow.code
+  $('grantLink').href=u.href
+  $('grantPanel').hidden=false
+  $('grantOptions').hidden=true
+  for(const k of ['bind','localOnly','checkDrive'])$(k).disabled=true
+  $('grantPanel').scrollIntoView({block:'nearest'})
+  a.timer=setTimeout(()=>pollPersonal(a),flow.wait+120)
+  try{if(popup&&!popup.closed)popup.location.replace(u.href)}catch{}
+ }catch(e){
+  try{popup?.close()}catch{}
+  if(flow)api('userDriveCancel',{nonce:flow.nonce}).catch(()=>{})
+  if(revision===driveRevision&&panel.open){endGrant();grantMessage(e.message)}
+ }
+}
 function clearDriveReport(){
+ if(accountFlow)endGrant()
  driveRevision++
  const area=$('driveReport')
  area.textContent=''
@@ -43,13 +115,14 @@ async function checkDrive(){
  area.className=r.ok?'hint':'note'
  area.textContent=[
   r.ok?'测试文件已上传':(r.code?'上传测试未通过（错误码 '+r.code+'）':'上传测试未完成'),
-  [r.bot&&'应用　'+r.bot,r.folder&&'文件夹　'+r.folder].filter(Boolean).join('　·　'),
+  [r.personal&&'本人授权',r.bot&&'应用　'+r.bot,r.folder&&'文件夹　'+r.folder].filter(Boolean).join('　·　'),
   r.message,r.logId&&'飞书日志号　'+r.logId,
   r.ok&&r.changed&&'请点“连接并启用上传”保存改动。'
  ].filter(Boolean).join('\n')
 }
 async function loadSettings(){
  clearDriveReport()
+ $('driveRemember').checked=false
  const ret=await api('settings')
  cfg=ret.cfg;headers=ret.headers
  for(const k of [...options,...cloud,'time','startup','auto','scheduleToday']){
@@ -76,6 +149,7 @@ function select(which){
 function draw(v){
  const changed=v.today!==state.today
  state=v
+ identityStatus(v)
  const r=v.run
  if(changed){$('from').max=$('to').max=v.today;select(choice)}
  $('scheduleText').textContent=v.auto?'每日 '+v.time:'每日定时'
@@ -215,6 +289,14 @@ async function go(b){
     message('正在核实记录和补传原件…')
     message(await api('retryFiles'))
     break
+   }
+   case 'userDriveStart':await beginPersonal();break
+   case 'userDriveCancel':clearDriveReport();grantMessage('本次授权已取消。',true);break
+   case 'userDriveOff':{
+    if(!confirm('清除这台电脑上的本人上传授权并恢复应用上传？不会删除资料或更改飞书协作权限。'))break
+    clearDriveReport()
+    $('driveRemember').checked=false
+    grantMessage(await api('userDriveOff'),true);break
    }
    case 'checkDrive':await checkDrive();break
    case 'bind':{

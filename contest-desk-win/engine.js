@@ -158,7 +158,7 @@ class Engine{
      try{
        if(!url){url=await this.f.upload(bytes,item.file);this.put(cache,url)}
      }catch(e){
-       this.log(Number(e.code)===1061004?'飞书仍拒绝写入（1061004），原件继续保留在本机，请先测试文件夹权限':'本次补传未收到上传确认，已保留未完成的原件')
+       this.log(e.reauth?'本人授权失效，原件仍在本机。请先到飞书设置重新授权':Number(e.code)===1061004?'飞书仍拒绝写入（1061004），原件继续保留在本机，请先测试文件夹权限':'本次补传未收到上传确认，已保留未完成的原件')
        break
      }
      current=pendingRow(await this.f.read(MAIN),item)
@@ -244,9 +244,10 @@ class Engine{
        if(!url){
          try{url=await this.f.upload(f.buffer,file)}
          catch(e){
-           if(why||!queueKey||Number(e.code)!==1061004)throw e
+           if(why||!queueKey||Number(e.code)!==1061004&&!e.reauth)throw e
            const item={id,h:f.h,date,file,size:f.buffer.length,sig:signature(p||r)}
            archived(this.c.archiveDir,item)
+           if(e.reauth)this.reauth=true
            staged.push(item);urls.push(mark(f.h))
            continue
          }
@@ -286,7 +287,7 @@ class Engine{
          throw Error('总库中待补传标记与原件不一致，请核对记录')
        this.put(queueKey,[...waiting,...staged])
        this.deferred+=staged.length
-       this.log('飞书拒绝上传（1061004），比赛已登记，'+staged.length+' 份原件已保存在本机，权限恢复后请点补传')
+       this.log((this.reauth?'本人授权需要更新，':'飞书拒绝上传（1061004），')+'比赛已登记，'+staged.length+' 份原件已保存在本机，权限恢复后请点补传')
      }
      this.put('last|'+id,{...latest,...delta})
    }

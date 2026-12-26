@@ -22,13 +22,16 @@ module.exports=class Feishu{
  constructor(config,log=()=>{}){this.c=config;this.log=log;this.tabs=new Map()}
  async api(path,body,method=body?'POST':'GET'){
   const auth=path.startsWith('/auth/'), multi=body instanceof FormData;
-  if(!auth&&(!this.token||Date.now()>this.exp)){
+  const personal=typeof this.userFile==='function'&&/^\/drive\/v1\/files\/upload_(all|prepare|part|finish)$/.test(path)
+  const userToken=personal?await this.userFile():''
+  if(personal&&!userToken)throw Object.assign(Error('请重新授权本人上传'),{personal:true,reauth:true})
+  if(!auth&&!personal&&(!this.token||Date.now()>this.exp)){
    const {appId,appSecret}=this.c;
    if(!appId||!appSecret)fail('缺少飞书自建应用的 App ID 或 App Secret');
    const d=await this.api('/auth/v3/tenant_access_token/internal',{app_id:appId,app_secret:appSecret});
    this.token=d.tenant_access_token||fail('飞书授权失败');this.exp=Date.now()+((d.expire||3600)-120)*1000;
   }
-  const headers=auth?{}:{Authorization:'Bearer '+this.token};
+  const headers=auth?{}:{Authorization:'Bearer '+(personal?userToken:this.token)};
   if(body&&!multi)headers['Content-Type']='application/json; charset=utf-8';
   for(let i=0;;i++){
    let res,d;
@@ -42,6 +45,10 @@ module.exports=class Feishu{
    if(res.ok&&d?.code===0)return auth?d:d.data||{};
    if(i<2&&method==='GET'&&(res.status===429||res.status>=500||d?.code===99991400)){await sleep(1300*(i+1));continue}
    const step=auth?'验证应用':path.startsWith('/wiki/')?'读取知识库表格':path.startsWith('/drive/')?'上传原件':path.endsWith('/sheets_batch_update')?'新建工作表':path.endsWith('/dimension_range')?'扩充工作表':method==='GET'?'读取工作表':'写入工作表'
+   if(personal&&([99991663,99991664,99991668,99991671,99991672,99991677,99991679,99991680].includes(Number(d?.code))||res.status===401)){
+    try{remoteError(res,d,'本人上传授权无效或缺少用户上传权限，请在飞书设置中重新授权')}
+    catch(e){e.personal=true;e.reauth=true;throw e}
+   }
    if(path.startsWith('/drive/v1/files/upload_')&&Number(d?.code)===1061004)
      remoteError(res,d,'飞书拒绝写入原件文件夹（1061004）。点“飞书设置 → 上传测试文件”单独检查，不用重新翻聊天。')
    if(d?.code===91403)remoteError(res,d,'飞书 '+step+' 被拒绝（91403）。请检查应用对'+(path.startsWith('/drive/')?'原件文件夹':'目标表格')+'的编辑权限')
