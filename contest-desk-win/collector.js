@@ -402,7 +402,8 @@ module.exports=class Collector{
    }
    await readCards(this,chat,files,warnings,cardNames,refresh)
   }
-  chat=await walk(this,chat,refresh,collect)
+  let otherDateHint=''
+  chat=await walk(this,chat,refresh,collect,hint=>{otherDateHint=hint})
   if(scope){
    if(!dayStats.matched){
     const e=Error('未核实到 '+scope.date+' 的消息时间，请核对右侧聊天时间和筛选日期')
@@ -488,6 +489,11 @@ module.exports=class Collector{
   }
   if(!text&&!files.length&&!(scope?.customerOnly&&!dayStats.customer&&(dayStats.staff||dayStats.unsure)))warnings.push('聊天内容为空，请检查授权和聊天选择器')
   const imageStats={found:pictureRows.size,opened:bigPics.size,obtained:0,near:0,cue}
+  if(!files.length&&!imageStats.found&&otherDateHint){
+   dayStats.imageDateHint=otherDateHint
+   dayStats.summary+=' · '+otherDateHint
+   say(otherDateHint)
+  }
   for(const row of pictureRows.values()){
    if(row.ok)imageStats.obtained++
    if(row.near)imageStats.near++

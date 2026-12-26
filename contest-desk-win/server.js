@@ -15,7 +15,7 @@ function secret(encoded,seal){
  if(p.status!==0||!p.stdout.trim())fail('Windows 无法读取本机设置，请切换回原 Windows 用户')
  return seal?p.stdout.trim():Buffer.from(p.stdout.trim(),'base64').toString()
 }
-const defaults={cloud:false,edition:2,url:'',browser:'msedge',allowedHosts:'',selectors:{},delay:900,historyWait:8,feishuUrl:'',appId:'',appSecret:'',folderToken:'',mainSheet:'',mapping:{},model:'',aiUrl:'https://api.openai.com/v1',apiKey:'',time:'01:00',scheduleToday:false,startup:false,auto:false,sendImages:false,aiConsent:false,upload:false,keepFiles:true,archiveDir:path.join(home,'资料'),days:90,retries:2}
+const defaults={cloud:false,baidu:true,edition:2,url:'',browser:'msedge',allowedHosts:'',selectors:{},delay:900,historyWait:8,feishuUrl:'',appId:'',appSecret:'',folderToken:'',mainSheet:'',mapping:{},model:'',aiUrl:'https://api.openai.com/v1',apiKey:'',time:'01:00',scheduleToday:false,startup:false,auto:false,sendImages:false,aiConsent:false,upload:false,keepFiles:true,archiveDir:path.join(home,'资料'),days:90,retries:2}
 const settings=db.get('settings','')
 let cfg={...defaults,...(settings?JSON.parse(secret(settings,false)):{})}
 if(settings){const old=JSON.parse(secret(settings,false));if(!old.edition){cfg.cloud=!!(old.upload&&old.folderToken&&old.appId&&old.appSecret&&old.feishuUrl);cfg.auto=false;db.set('queue',db.get('queue',[]).map(q=>({...q,manual:false})));db.set('settings',secret(JSON.stringify(cfg),true))}}
@@ -32,6 +32,7 @@ function autostart(enabled){
 const {expand}=require('./materials.js')
 const {enrich}=require('./needs.js')
 const {LocalAnalyzer,LocalBook,terminate}=require('./local.js')
+const {PublicSearch,resolvePictures,mergePublic,isImage}=require('./public-search.js')
 const startUrl='https://zmwk.cn/index/login'
 function verifyConfig(c){
  if(!c.url||!/^https:\/\//.test(c.url))fail('先点“打开芝麻”，进入会话记录后再点开始')
@@ -89,7 +90,7 @@ function persist(p){
  db.set('settings',secret(JSON.stringify(c),true));cfg=c
  return mask(cfg)
 }
-const emptyStats=()=>({lastError:'',progress:[],pictures:0,large:0,staff:0,tried:0,materials:0,accepted:0,uploaded:0,pendingFiles:0,gaps:0,unconfirmed:0,noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
+const emptyStats=()=>({lastError:'',progress:[],baiduQueries:0,baiduFiles:0,misses:0,deferred:0,pictures:0,large:0,staff:0,tried:0,materials:0,accepted:0,uploaded:0,pendingFiles:0,gaps:0,unconfirmed:0,noFile:0,seen:0,finished:0,added:0,updated:0,duplicate:0,review:0,failed:0,skipped:0})
 let run={active:false,phase:'等待任务',paused:false,stop:false,date:'',...emptyStats()},logs=[],preview=null,browser,lock=false,current=null
 function clean(m){
  let s=String(m?.message||m||'错误').split('\n')[0]
@@ -132,7 +133,8 @@ function holdBatch(){
 }
 function status(){
  const next=until(today())>Date.now()?today():offset(today(),1)
- return {run,logs,preview,frameOffer:frameStatus(),holdBatch:holdBatch(),open:!!browser?.p&&!browser.p.isClosed(),today:today(),cloud:cfg.cloud,reports:db.get('reports',[]).slice(0,40),auto:cfg.auto,time:cfg.time,next:cfg.auto?next+' '+cfg.time:'定时未开启',yesterday:offset(today(),-1),pending:db.get('queue',[]),busy:lock}
+ const pendingFiles=cfg.cloud?new Engine(config(),db,null,log).pendingCount():0
+ return {run,logs,preview,baidu:cfg.baidu,pendingFiles,frameOffer:frameStatus(),holdBatch:holdBatch(),open:!!browser?.p&&!browser.p.isClosed(),today:today(),cloud:cfg.cloud,reports:db.get('reports',[]).slice(0,40),auto:cfg.auto,time:cfg.time,next:cfg.auto?next+' '+cfg.time:'定时未开启',yesterday:offset(today(),-1),pending:db.get('queue',[]),busy:lock}
 }
 async function retry(fn,label){
  for(let i=0;;i++){
@@ -165,11 +167,11 @@ function geometryText(source){
   }
   if(values.length===parts.length)summary.push(field+' '+values.join(field==='窗口'||field==='页面'?'×':','))
  }
- return summary.length?'助手 2.3.1 · '+summary.join(' · '):''
+ return summary.length?'助手 2.3.2 · '+summary.join(' · '):''
 }
 const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|'+cfg.mainSheet+'|'+cfg.url.split('?')[0])+d
 function verifiedFiles(answer,rec){
- return answer.records.filter(r=>r.比赛名称&&Array.isArray(r.fileIndexes)&&r.fileIndexes.length&&r.fileIndexes.every(i=>Number.isInteger(i)&&rec.files[i]?.buffer?.length&&/\.(docx?|xlsx|pptx|pdf|txt|jpeg|jpg|webp|png)$/i.test(rec.files[i].name)&&Array.isArray(r.fileEvidence)&&r.fileEvidence.some(v=>v.fileIndex===i&&v.title&&v.requirement)))
+ return answer.records.filter(r=>r.比赛名称&&Array.isArray(r.fileIndexes)&&r.fileIndexes.length&&r.fileIndexes.every(i=>Number.isInteger(i)&&rec.files[i]?.buffer?.length&&!isImage(rec.files[i])&&/\.(docx?|xlsx|pptx|pdf|txt)$/i.test(rec.files[i].name)&&Array.isArray(r.fileEvidence)&&r.fileEvidence.some(v=>v.fileIndex===i&&v.title&&v.requirement)))
 }
 function showRequirements(verified){
  const fields=['比赛名称','比赛年份','省份','城市','区县','参赛对象','比赛主题','需要制作的内容','必做及选做关系','客户实际委托内容','字数、页数及时长要求','文件格式及排版要求','报名截止时间','作品提交截止时间','比赛时间','客户交稿时间','评分标准']
@@ -202,6 +204,7 @@ async function execute(date,kind,manual=true){
   }
  }
  const ai=c.aiConsent?new Analyzer(c,log):new LocalAnalyzer(c,log,gate),engine=new Engine(c,db,f,log)
+ const finder=new PublicSearch(c,log,gate)
  const result=c.cloud?'飞书':'本机'
  let outcome='未完成',ok=false,initialized=false
  try{
@@ -251,7 +254,7 @@ async function execute(date,kind,manual=true){
     if(quick){run.seen++;run.finished++;note(customerLabel,readTime||'请核对详细记录');continue}
     if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified231|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified232|'+hash([ref,c.baidu,c.appId,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
@@ -261,9 +264,29 @@ async function execute(date,kind,manual=true){
     const pending=warnings=>warnings.some(x=>/解析|模糊|文字不足|图片文字太少|超限|无法|明确通知|复核|待核实|加密|未授权|特殊链接|下载失败/.test(x))
     const summary=details=>note(trial?'当前客户':customerLabel,(readTime?readTime+'。':'')+hint+details)
 
+    if(!small&&engine.get(doneKey,false)){run.skipped++;run.finished++;summary('已处理过相同材料，未重复上传');log('该客户的本次材料此前已处理，跳过重复上传');continue}
+    const images=rec.files.filter(isImage).length
+    const materialCount=rec.files.length
+    let bundle
+    if(images&&(trial||!dry)){
+     try{
+      run.phase=c.baidu?'正在识别截图并查找原文件':'正在核对图片'
+      log('图片只作检索线索，不上传客户截图')
+      bundle=await resolvePictures(rec,finder)
+      await gate()
+      run.baiduQueries+=bundle.queries;run.baiduFiles+=bundle.hits.length;run.misses+=bundle.misses
+      for(const n of bundle.notes)log(n)
+      rec=bundle.rec
+     }catch(e){
+      await gate()
+      run.failed++;summary('截图识别或检索未完成，已保留重试');issue('截图识别或检索未完成，未上传');continue
+     }
+    }
+    if((trial||selected)&&rec.dayStats?.imageDateHint)run.dayHint=rec.dayStats.imageDateHint
     if(trial){
       run.phase='正在本机分析'
-      const answer=await new LocalAnalyzer(c,log,gate).analyze(rec)
+      let answer=await new LocalAnalyzer(c,log,gate).analyze(rec)
+      if(bundle)({rec,answer}=mergePublic(bundle,answer))
       await gate()
       const verified=verifiedFiles(answer,rec)
       enrich(verified,rec)
@@ -271,7 +294,7 @@ async function execute(date,kind,manual=true){
       const warnings=answer.warnings.filter(x=>!/未找到客户ID/.test(x))
       if(run.accepted&&pending(warnings))run.pendingFiles++
       if(!run.accepted){
-       if(warnings.length||rec.files.length)run.pendingFiles++
+       if(warnings.length||rec.files.length||images||run.dayHint||stats.cue||stats.found)run.pendingFiles++
        else run.noFile++
       }
       const records=showRequirements(verified)
@@ -282,19 +305,28 @@ async function execute(date,kind,manual=true){
       preview={summary:'首位客户已读取，发现 '+rec.files.length+' 个文件或图片。没有上传。',warnings:rec.warnings,records:[]}
       run.finished++;continue
     }
-    if(selected)preview={summary:readTime+'。'+hint+'取得 '+rec.files.length+' 份材料。',warnings:rec.warnings.slice(0,5).map(clean),records:[]}
-    if(!rec.files.length){
+    if(selected)preview={summary:readTime+'。'+hint+'取得 '+materialCount+' 份材料。',warnings:[...(bundle?.notes||[]),...rec.warnings].slice(0,6).map(clean),records:[]}
+    if(bundle&&!rec.files.length&&!bundle.hits.length){
+      run.pendingFiles++
+      summary(bundle.notes[0]||'未核实公开原件，未上传')
+      run.finished++;continue
+    }
+    if(!rec.files.length&&!bundle?.hits.length){
       const problems=rec.warnings.filter(x=>!/未找到客户ID/.test(x))
       if(problems.length){run.pendingFiles++;summary(problems.join('、'));issue(customerLabel+'，'+problems.join('、')+'。未上传');run.failed++}
-      else{run.noFile++;run.finished++;summary('未找到客户发来的可读附件');log(customerLabel+' · 未找到客户发来的可读附件，跳过')}
+      else if(stats.cue||stats.found||stats.near||rec.dayStats?.imageDateHint){
+       run.pendingFiles++;run.finished++
+       const m=rec.dayStats?.imageDateHint?'所选日期未取得附件':'客户提到要求或有图片，但没取到可读原图，未上传'
+       summary(m);log(customerLabel+' · '+m)
+       if(selected)preview.warnings.unshift(m)
+      }else{run.noFile++;run.finished++;summary('所选日期未取得附件');log(customerLabel+' · 所选日期未取得附件，跳过')}
       continue
     }
-    if(!small&&engine.get(doneKey,false)){run.skipped++;run.finished++;summary('已处理过相同材料，未重复上传');log('该客户的本次材料此前已处理，跳过重复上传');continue}
     try{
      run.phase='核对比赛文件'
-     log(customerLabel+'，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v231|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
-     let answer=engine.get(cacheKey,null)
+     log(customerLabel+'，正在核对 '+(rec.files.length+(bundle?.hits.length||0))+' 份文件')
+     const cacheKey='ai|v232|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     let answer=rec.files.length?engine.get(cacheKey,null):{records:[],warnings:rec.warnings.slice()}
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
       if(c.aiConsent&&rec.files.some(f=>/\.(doc|png|jpeg|jpg|webp|pdf)$/i.test(f.name))){
@@ -310,6 +342,7 @@ async function execute(date,kind,manual=true){
       }
       if(answer.records.length&&!pending(answer.warnings))engine.put(cacheKey,answer)
      }
+     if(bundle)({rec,answer}=mergePublic(bundle,answer))
      const verified=verifiedFiles(answer,rec)
      if(selected)preview.warnings=answer.warnings.filter(x=>!/未找到客户ID/.test(x)).slice(0,5).map(clean)
      if(verified.length){
@@ -327,13 +360,19 @@ async function execute(date,kind,manual=true){
       for(const r of verified){
        await gate()
        run.phase=c.cloud?'同步飞书':'保存在本机'
+       const before=engine.deferred
        const type=await engine.sync(r,rec.files,date,customer,ref)
+       run.deferred=engine.deferred
+       if(engine.deferred>before){
+        outcomes.push('已登记，原件待补传')
+        if(selected)preview.warnings.unshift('飞书拒绝写入原件文件夹（1061004）。比赛已登记，原件已存本机，授权后请点“补传原件”。')
+       }
        run[type]++
        outcomes.push(({added:'已新增',updated:'已更新',duplicate:'比赛已登记',review:'年份或同名待核实'})[type]||'已处理')
        log(({added:'新比赛已保存到'+result,updated:'已补充原有比赛',duplicate:'比赛已登记，无需重复上传',review:'材料已收，年份或同名比赛待核实'})[type])
       }
       await engine.refresh()
-      const left=pending(answer.warnings)
+      const left=pending(answer.warnings)||bundle?.misses
       if(left)run.pendingFiles++
       summary('核实 '+accepted+' 份，'+[...new Set(outcomes)].join('、')+(left?'，另有材料待核实':''))
      }else if(pending(answer.warnings)||stats.near||stats.cue){
@@ -344,7 +383,7 @@ async function execute(date,kind,manual=true){
      const warnings=answer.warnings.filter(s=>!/未找到客户ID/.test(s)||verified.length)
      if(warnings.length)log('本机提示 · '+warnings.join('，'))
      if(warnings.some(x=>/下载失败|无法解析|未确认|非链接|图片未读全|聊天内容为空|未授权域名|超时|解析未完成|超限|加密|需另存|ZIP 无法|结构异常/.test(x))){run.failed++;issue('个别附件未读完整，可重试')}
-     else {if(verified.length&&!pending(warnings))engine.put(doneKey,true);run.finished++}
+     else {if(verified.length&&!pending(warnings)&&!bundle?.misses&&!engine.deferred)engine.put(doneKey,true);run.finished++}
      run.phase='正在查看会话'
     }catch(e){
      if(run.stop)throw e
@@ -361,9 +400,11 @@ async function execute(date,kind,manual=true){
      run.lastError='有 '+run.unconfirmed+' 位客户未完成聊天及时间核对，已跳过。'+run.lastError+'。请查看详细记录或重新识别三栏。'
    }
    if(ok&&!small&&run.pendingFiles)outcome='已遍历，部分材料待核实'
+   if(ok&&engine.deferred&&!dry)outcome='已登记，原件待补传'
    if(ok&&!small&&date<today())db.set(scheduledKey(date),true)
   }catch(e){outcome=run.stop?'已停止':'未完成';if(!run.stop){run.failed++;issue(e)}else log('已手动停止')}
  finally{
+   await finder.close()
    await require('./red-clock.js').stopClock()
    await terminate()
    if(!quick&&!trial&&!selected||run.stop)await close()
@@ -470,6 +511,21 @@ async function command(p){
      if(p.key==='chat')delete selectors.time_pin
      persist({selectors,url:info.url});browser.c=config();browser.s=selectors
      return selector
+    }
+    case 'retryFiles':{
+     if(!cfg.cloud)fail('请先连接飞书')
+     const c=config(),eng=new Engine(c,db,new Feishu(c,log),log)
+     if(!eng.pendingCount())fail('当前表格没有待补传的原件')
+     await eng.init()
+     const r=await eng.retryFiles()
+     if(!r.remaining&&run.deferred){
+      run.deferred=0
+      if(run.phase==='已登记，原件待补传')run.phase='原件已补传'
+      if(preview)preview.warnings=preview.warnings.filter(x=>!x.includes('1061004'))
+     }
+     const msg='已补传 '+r.sent+' 份，剩余 '+r.remaining+' 份。'+(r.remaining?'请查看详细记录。':'')
+     log(msg)
+     return msg
     }
     case 'checkDrive':{
      const appId=String(p.data?.appId||'').trim(),folderToken=String(p.data?.folderToken||'').trim()
@@ -607,7 +663,7 @@ server.listen(0,'127.0.0.1',async()=>{
    assert.ok(await p.locator('#tryCurrent').isVisible())
    assert.equal(await p.locator('#customerStatus').count(),1)
    const measurements=geometryText({窗口:[1440,880],客户栏:[410,612],内嵌:4,命中:[2,7,3],滚动区:[612,110,795,680,920],时间:[5,4],标题:'示例联系人',页面:[1,'https://example.invalid/'],滚动距离:12345678901,日志:'合成正文'})
-   assert.equal(measurements,'助手 2.3.1 · 窗口 1440×880 · 客户栏 410,612 · 内嵌 4 · 命中 2,7,3 · 滚动区 612,110,795,680,920 · 时间 5,4')
+   assert.equal(measurements,'助手 2.3.2 · 窗口 1440×880 · 客户栏 410,612 · 内嵌 4 · 命中 2,7,3 · 滚动区 612,110,795,680,920 · 时间 5,4')
    assert.equal(geometryText('包含潜在敏感内容的原始日志'),'')
    const copied=await p.evaluate(async geometry=>{
     let value=''
@@ -627,6 +683,10 @@ server.listen(0,'127.0.0.1',async()=>{
    assert.equal(await p.locator('#trustPane').isVisible(),false)
    assert.ok(geometryText({内页:[1,1,2,0],内区:[2,3,1,4,110],网址:'private'}).endsWith('内页 1,1,2,0 · 内区 2,3,1,4,110'))
    assert.equal((await api({op:'settings'})).value.cfg.historyWait,8)
+   assert.equal((await api({op:'settings'})).value.cfg.baidu,true)
+   assert.equal(await p.locator('#pendingBox').isVisible(),false)
+   assert.equal(await p.locator('#baidu').isChecked(),true)
+   assert.ok((await api({op:'retryFiles'})).error)
    assert.deepEqual(err,[])
    await ctx.close()
    console.log('PASS desktop, encrypted settings, authenticated loopback, Edge UI, current date, history, cloud and save')

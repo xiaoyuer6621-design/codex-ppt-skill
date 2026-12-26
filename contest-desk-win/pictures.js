@@ -31,10 +31,10 @@ async function inspectPictures(chat,request){
  const centers=[]
  const walk=d.createTreeWalker(chat,NodeFilter.SHOW_TEXT)
  for(let n=walk.nextNode();n;n=walk.nextNode()){
-  const s=n.textContent?.trim()
-  if(!s||s.length>300||!cue.test(s.replace(/\s/g,'')))continue
   const p=n.parentElement
   if(owned&&!owned.has(p))continue
+  const s=n.textContent?.trim()
+  if(!s||s.length>300||!cue.test(s.replace(/\s/g,'')))continue
   if(inside(p,sender+','+forbidden)||hidden(p))continue
   const range=d.createRange();range.selectNodeContents(n)
   const r=range.getBoundingClientRect()
@@ -47,10 +47,14 @@ async function inspectPictures(chat,request){
  for(let j=0;j<selected.length;j++){
   const n=selected[j]
   if(owned&&!owned.has(n))continue
-  if(!n||n.nodeType!==1||n.matches('span:empty')&&n.offsetWidth<56)continue
+  if(!n||n.nodeType!==1)continue
   const img=n.tagName==='IMG',canvas=n.tagName==='CANVAS'
   const r=n.getBoundingClientRect()
-  if(r.width<56||r.height<48||r.width*r.height<4800||r.right<=bounds.left||r.left>=bounds.right)continue
+  // Multi-page phone screenshots can collapse to a very narrow strip. Admit
+  // those only when the date filter has already confirmed the sender.
+  const tall=day?.customerCount>0&&r.width>=24&&r.height>=130&&r.height>=r.width*2.6&&r.width*r.height>=3840&&
+    r.left+r.width/2<bounds.left+bounds.width*.53&&!inside(n,'[class*="icon" i],[class*="sticker" i],.file-card')
+  if(!tall&&(r.width<56||r.height<48||r.width*r.height<4800)||r.right<=bounds.left||r.left>=bounds.right)continue
   if(!request&&(r.bottom<=top||r.top>=limit))continue
   if(inside(n,forbidden+','+sender)||hidden(n))continue
   const incoming=!!inside(n,recipient)
@@ -106,12 +110,16 @@ async function inspectPictures(chat,request){
   const w=canvas?pix.width:pix.naturalWidth,h=canvas?pix.height:pix.naturalHeight
   if(!w||!h||w*h>24000000||Math.max(w,h)<72)return null
   try{
-   const c=d.createElement('canvas'),scale=Math.min(1,2700/Math.max(w,h))
-   c.width=Math.round(w*scale);c.height=Math.round(h*scale)
-   const cx=c.getContext('2d')
-   cx.fillStyle='white';cx.fillRect(0,0,c.width,c.height);cx.drawImage(pix,0,0,c.width,c.height)
-   const x=c.toDataURL('image/png')
-   return x.length<=9*1024*1024?x.split(',')[1]:null
+   const c=d.createElement('canvas')
+   for(const maxEdge of tall&&h>2700&&h>=w*2.6?[8500,2700]:[2700]){
+    const scale=Math.min(1,maxEdge/Math.max(w,h))
+    c.width=Math.round(w*scale);c.height=Math.round(h*scale)
+    const cx=c.getContext('2d')
+    cx.fillStyle='white';cx.fillRect(0,0,c.width,c.height);cx.drawImage(pix,0,0,c.width,c.height)
+    const x=c.toDataURL('image/png')
+    if(x.length<=9*1024*1024)return x.split(',')[1]
+   }
+   return null
   }catch{return null}
  }
  if(request)return null

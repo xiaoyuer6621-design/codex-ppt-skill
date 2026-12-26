@@ -48,8 +48,9 @@ function inspectHistory(e,move){
  const busy=e.matches(loader)||overlays.length>0||[...e.querySelectorAll(loader)].some(n=>visible(n)&&!n.closest(msg))||head.slice(0,3).some(t=>request.test(t))
  const end=!!head.length&&head.slice(0,2).some(t=>stop.test(t))
  // An empty box or a lone spinner can briefly replace an entire chat.
- const empty=!full&&!Array.from(e.querySelectorAll('img,canvas,video,a[download]')).some(n=>visible(n)&&n.getBoundingClientRect().width>55&&!n.closest('[class*="avatar" i],[class*="emoji" i]'))
- const pending=[...e.querySelectorAll('img')].filter(n=>!n.complete&&n.width>56&&visible(n)).some(n=>{
+ const pictureSize=n=>{const r=n.getBoundingClientRect();return r.width>55||r.width>=24&&r.height>=130&&r.height>=r.width*2.6&&r.width*r.height>=3840}
+ const empty=!full&&!Array.from(e.querySelectorAll('img,canvas,video,a[download]')).some(n=>visible(n)&&pictureSize(n)&&!n.closest('[class*="avatar" i],[class*="emoji" i]'))
+ const pending=[...e.querySelectorAll('img')].filter(n=>!n.complete&&visible(n)&&pictureSize(n)).some(n=>{
   const b=n.getBoundingClientRect(),q=e.getBoundingClientRect()
   return b.top<q.bottom&&b.bottom>q.top
  })
@@ -74,8 +75,8 @@ function joinHistory(parts){
  }
  return lines.join('\n').trim()
 }
-async function walk(b,initial,refresh,capture){
- const lease={cache:new Map(),handle:null}
+async function walk(b,initial,refresh,capture,onImageDate){
+ const lease={cache:new Map(),handle:null,onImageDate}
  try{return await walkScreens(b,initial,refresh,capture,lease)}
  finally{
   if(lease.handle)await lease.handle.dispose().catch(()=>{})
@@ -87,6 +88,7 @@ async function walk(b,initial,refresh,capture){
 }
 async function walkScreens(b,initial,refresh,capture,lease){
  const scope=b.scope?.date?{date:b.scope.date,today:b.scope.today,customerOnly:!!b.scope.customerOnly}:null
+ if(scope?.customerOnly&&b.keepCurrent&&lease.onImageDate)scope.hintImages=true
  const inspectDay=scope?require('./day.js').inspectDay:null
  let chat=initial,historyPages=0,steps=0,upComplete=false
  // A manually marked panel can wrap the real list. Even when the shell
@@ -137,8 +139,19 @@ async function walkScreens(b,initial,refresh,capture,lease){
  const inspect=async action=>chat.evaluate(inspectHistory,action,{timeout:850}).catch(()=>null)
  // Numbers and ISO dates only. Never copy a message, URL, filename, or
  // customer name into diagnostics, even if a pane contains no timestamps.
- let earliest='',latest='',stamps=0,clocks=0,maxTravel=0,upPixels=0
+ let earliest='',latest='',stamps=0,clocks=0,maxTravel=0,upPixels=0,otherDay=''
+ const hintText=()=>{
+  if(!otherDay)return ''
+  const label=otherDay===scope.today?'今天':Date.parse(scope.today)-Date.parse(otherDay)===86400000?'昨天':'自选日期'
+  return '另见客户在 '+otherDay+' 发的图片，未读取图片内容。如需查这张图，请选「'+label+'」后重新收集'
+ }
  const rememberDay=(day,s)=>{
+  const d=day.otherImageDay
+  if(scope.hintImages&&/^20\d\d-\d\d-\d\d$/.test(d)&&d!==scope.date&&d<=scope.today&&
+     (!otherDay||Math.abs(Date.parse(d)-Date.parse(scope.date))<Math.abs(Date.parse(otherDay)-Date.parse(scope.date)))){
+   otherDay=d
+   lease.onImageDate(hintText())
+  }
   for(const date of [day.earliest,day.latest]){
    if(!/^20\d\d-\d\d-\d\d$/.test(date))continue
    if(!earliest||date<earliest)earliest=date
@@ -449,7 +462,7 @@ async function walkScreens(b,initial,refresh,capture,lease){
       return '时间字样 '+stamps+' 处，图像元素 '+pics+' 处，内嵌区域 '+frames+'/'+nested
      },undefined,{timeout:1300}).catch(()=>'消息区正在更新')
      log('自动检查结果。'+diag+'，'+report())
-     const hint=earliest&&(scope.date<earliest||scope.date>latest)?'请核对所选日期':report()+'，'+diag+'，'+movement()
+     const hint=hintText()||(earliest&&(scope.date<earliest||scope.date>latest)?'请核对所选日期':report()+'，'+diag+'，'+movement())
      historyFail('无法核实 '+scope.date+' 的聊天时间，'+dates()+'，'+hint+'，未读取其他日期的资料')
     }
     log(scope?'已核对 '+scope.date+' 的聊天 '+windows+' 段，实际上翻 '+up+' 次':'已核对到对话末尾，共查看 '+windows+' 段')

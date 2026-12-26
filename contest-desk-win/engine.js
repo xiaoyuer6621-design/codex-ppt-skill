@@ -71,12 +71,109 @@ function nextDates(start,day,time,now){
  for(let d=start;d<=end&&a.length<31;d=offset(d,1))a.push(d)
  return a
 }
+const supported=/^\.(docx?|pdf|txt|xlsx?|pptx?|png|jpe?g|webp|zip|bmp|gif|rtf)$/
+const mark=h=>'原件待补传 ['+h.slice(0,16)+']'
+const links=r=>String(r?.比赛文件及附件||'').split(/\r?\n/)
+const signature=r=>hash(JSON.stringify([String(r.比赛名称).trim(),String(r.比赛年份).trim()]))
+function sourceLink(s){
+ if(typeof s!=='string'||s.length>2048||/[\s\\\x00-\x1f]/.test(s)||!s.startsWith('https://'))return ''
+ try{const u=new URL(s);return u.username||u.password||u.hash?'':s}catch{return ''}
+}
+// Only permit a single generated filename under one calendar-day folder.
+// Neither a prior sheet ID nor an edited queue entry is trusted as a path.
+function archivePath(base,date,file,create){
+ if(typeof date!=='string'||!isDate(date)||typeof file!=='string'||!supported.test(path.extname(file))||
+    /[\x00-\x1f\\\/:*?"<>|]/.test(file)||path.basename(file)!==file)throw Error('本机归档路径无效')
+ const root=path.resolve(base),dir=path.join(root,date),dest=path.join(dir,file)
+ if(create)fs.mkdirSync(root,{recursive:true})
+ const real=fs.realpathSync(root)
+ if(fs.lstatSync(root).isSymbolicLink())throw Error('归档目录是链接，已停止读取')
+ if(create&&!fs.existsSync(dir))fs.mkdirSync(dir)
+ const d=fs.lstatSync(dir)
+ if(!d.isDirectory()||d.isSymbolicLink()||path.relative(real,fs.realpathSync(dir))!==date)
+   throw Error('本机日期目录无效')
+ if(!create||fs.existsSync(dest)){
+   const stat=fs.lstatSync(dest)
+   if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||path.relative(fs.realpathSync(dir),fs.realpathSync(dest))!==file)
+     throw Error('本机归档文件无效')
+ }
+ return dest
+}
+function archived(base,item){
+ const dest=archivePath(base,item.date,item.file,false)
+ if(!Number.isSafeInteger(item.size)||item.size<=0||fs.statSync(dest).size!==item.size)
+   throw Error('本机归档文件大小异常')
+ const bytes=fs.readFileSync(dest)
+ if(hash(bytes)!==item.h)throw Error('本机归档文件已改变')
+ return bytes
+}
+function pendingRow(rows,item){
+ const matches=rows.filter(r=>r.资料编号===item.id)
+ if(matches.length!==1)return
+ const row=matches[0]
+ if(!/^[a-f0-9]{64}$/.test(item.h)||signature(row)!==item.sig||
+    !String(row.附件指纹||'').split(/\s+/).includes(item.h))return
+ return row
+}
 class Engine{
  constructor(config,db,remote,log){
    this.c=config;this.db=db;this.f=remote;this.log=log;this.scope=hash((config.cloud===false?'disk|'+config.archiveDir:config.feishuUrl.split('?')[0])+'|'+config.mainSheet).slice(0,14)
+   this.deferred=0
  }
  get(k,d){return this.db.get(this.scope+k,d)}
  put(k,v){this.db.set(this.scope+k,v)}
+ pendingKey(){
+   const c=this.c
+   if(!c.cloud||!c.upload||!c.keepFiles||!c.appId||!c.feishuUrl||!c.archiveDir||!path.isAbsolute(c.archiveDir))return ''
+   // Deliberately omit the Drive folder. A user may save a different,
+   // writable folder and then explicitly request a retry for this sheet.
+   return 'pending-files|'+hash(JSON.stringify([c.appId,c.feishuUrl.split('?')[0],c.mainSheet,path.resolve(c.archiveDir)]))
+ }
+ pendingCount(){
+   const key=this.pendingKey()
+   return key?this.get(key,[]).length:0
+ }
+ async retryFiles(){
+   const key=this.pendingKey(),folder=this.c.folderToken
+   if(!key||!folder||!this.rows)throw Error('请先连接并启用飞书上传，确认原件文件夹后再补传')
+   const queue=this.get(key,[])
+   let sent=0
+   for(const item of [...queue]){
+     if(this.pendingKey()!==key||this.c.folderToken!==folder)break
+     let current=pendingRow(await this.f.read(MAIN),item)
+     const marker=mark(item.h),cache='upload|'+hash(folder)+'|'+item.h
+     let url=this.get(cache,'')
+     if(!current||!links(current).includes(marker)){
+       // Recover a previously verified link if the app exited between
+       // writing the sheet and trimming the queue. Never send without a marker.
+       if(current&&url&&links(current).includes(url)){
+         queue.splice(queue.indexOf(item),1);this.put(key,queue)
+       }else this.log('补传暂停一份，原表记录或待补传标记已变，请核对总库')
+       continue
+     }
+     let bytes
+     try{bytes=archived(this.c.archiveDir,item)}
+     catch{this.log('补传跳过一份，本机归档原件缺失或已改变，请检查归档文件夹');continue}
+     if(this.pendingKey()!==key||this.c.folderToken!==folder)break
+     try{
+       if(!url){url=await this.f.upload(bytes,item.file);this.put(cache,url)}
+     }catch(e){
+       this.log(Number(e.code)===1061004?'飞书仍拒绝写入（1061004），原件继续保留在本机，请先测试文件夹权限':'本次补传未收到上传确认，已保留未完成的原件')
+       break
+     }
+     current=pendingRow(await this.f.read(MAIN),item)
+     if(!current||!links(current).includes(marker)){
+       this.log('补传遇到表格变化，已保留原记录，未覆盖任何内容');continue
+     }
+     const keep=links(current).filter(s=>s!==marker)
+     if(!keep.includes(url))keep.push(url)
+     await this.verify(MAIN,{资料编号:item.id,比赛文件及附件:keep.join('\n')},current,'资料编号')
+     const after=pendingRow(this.rows,item)
+     if(!after||!links(after).includes(url)||links(after).includes(marker))continue
+     queue.splice(queue.indexOf(item),1);this.put(key,queue);sent++
+   }
+   return {sent,remaining:queue.length}
+ }
  async init(){
    await this.f.init(headers)
    this.rows=await this.f.read(MAIN)
@@ -121,20 +218,40 @@ class Engine{
    const id=p?.资料编号||'CD'+hash([r.比赛年份,title(r.比赛名称),...['省份','城市','区县','主办单位'].map(k=>norm((p||r)[k]))].join('|')).slice(0,20)
    const oldPrint=(p?.附件指纹||'').split(/\s+/).filter(Boolean)
    const fresh=docs.filter(f=>!oldPrint.includes(f.h))
-   const urls=[]
+   const urls=[],queueKey=this.pendingKey(),waiting=queueKey?this.get(queueKey,[]):[],staged=[]
    for(const f of docs){
      const ext=path.extname(f.name).toLowerCase()
-     if(!/^\.(docx?|pdf|txt|xlsx?|pptx?|png|jpe?g|webp|zip|bmp|gif|rtf)$/.test(ext))continue
-     const short=r.比赛名称.replace(/[\x00-\x1f\\\/:*?"<>|]/g,'').slice(0,36).trim()
-     const file=(f.rendered?'页面副本-':'')+(short?short+'-':'')+id+'-'+f.h.slice(0,12)+ext
-     if(this.c.keepFiles&&(fresh.includes(f)||!p)){
-       const dir=path.join(this.c.archiveDir,date);fs.mkdirSync(dir,{recursive:true})
-       if(!fs.existsSync(path.join(dir,file)))fs.writeFileSync(path.join(dir,file),f.buffer,{flag:'wx'})
+     if(!supported.test(ext))continue
+     const source=sourceLink(f.publicSource)
+     if(source)urls.push(source)
+     // Recollecting a day must not silently reroute a queued original,
+     // including when the configured folder has since changed.
+     if(links(p).includes(mark(f.h))||waiting.some(x=>x.h===f.h)||staged.some(x=>x.h===f.h)){
+       if(!links(p).includes(mark(f.h))&&!staged.some(x=>x.h===f.h))throw Error('此原件正在等待补传，请核对原表标记并手动补传')
+       continue
      }
-     if(this.c.upload&&(fresh.includes(f)||!p?.比赛文件及附件?.includes('https://'))){
+     const short=r.比赛名称.replace(/[\x00-\x1f\\\/:*?"<>|]/g,'').slice(0,36).trim()
+     const fileId=/^[a-zA-Z0-9_-]{1,64}$/.test(id)?id:'CD'+hash(String(id)).slice(0,20)
+     const file=(f.rendered?'页面副本-':'')+(short?short+'-':'')+fileId+'-'+f.h.slice(0,12)+ext
+     const shouldUpload=this.c.upload&&(fresh.includes(f)||!p?.比赛文件及附件?.includes('https://'))
+     if(this.c.keepFiles&&(fresh.includes(f)||!p||shouldUpload)){
+       const dest=archivePath(this.c.archiveDir,date,file,true)
+       if(!fs.existsSync(dest))fs.writeFileSync(dest,f.buffer,{flag:'wx'})
+     }
+     if(shouldUpload){
        const key='upload|'+hash(this.c.folderToken)+'|'+f.h
        let url=this.get(key,'')
-       if(!url){url=await this.f.upload(f.buffer,file);this.put(key,url)}
+       if(!url){
+         try{url=await this.f.upload(f.buffer,file)}
+         catch(e){
+           if(why||!queueKey||Number(e.code)!==1061004)throw e
+           const item={id,h:f.h,date,file,size:f.buffer.length,sig:signature(p||r)}
+           archived(this.c.archiveDir,item)
+           staged.push(item);urls.push(mark(f.h))
+           continue
+         }
+         this.put(key,url)
+       }
        urls.push(url)
      }
    }
@@ -164,6 +281,13 @@ class Engine{
    if(p)for(const k of Object.keys(delta))if(k!=='资料编号'&&delta[k]===p[k])delete delta[k]
    if(!p||Object.keys(delta).length>1||!p.资料编号){
      await this.verify(MAIN,delta,p,'资料编号')
+     if(staged.length){
+       if(!staged.every(x=>links(pendingRow(this.rows,x)).includes(mark(x.h))))
+         throw Error('总库中待补传标记与原件不一致，请核对记录')
+       this.put(queueKey,[...waiting,...staged])
+       this.deferred+=staged.length
+       this.log('飞书拒绝上传（1061004），比赛已登记，'+staged.length+' 份原件已保存在本机，权限恢复后请点补传')
+     }
      this.put('last|'+id,{...latest,...delta})
    }
    this.put('request|'+id+'|'+date+'|'+customer,{date,id,need:r.客户实际委托内容,due:r.客户交稿时间})

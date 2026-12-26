@@ -178,7 +178,7 @@ function readNotice(text,i){
 }
 class LocalAnalyzer{
  constructor(c,log,gate){this.c=c;this.log=log;this.gate=gate}
- async analyze(rec){
+ async analyze(rec,onText){
   const warnings=[...(rec.warnings||[])],records=[]
   for(const [i,f] of rec.files.entries()){
    if(!/\.(docx?|xlsx|pptx|pdf|txt|png|webp|jpe?g)$/i.test(f.name)){warnings.push('此格式无法解析，需复核');continue}
@@ -229,6 +229,7 @@ class LocalAnalyzer{
     }
     fragments.push(text.slice(pos))
     const body=fragments.join('\n')
+    if(onText&&body.trim()&&!privateFile.test(body.replace(/\s/g,'')))onText(i,body)
     const r=readNotice(body,i)
     if(r){if(f.rendered)r.备注+=' 图片为页面副本。';if(f.fromZip)r.备注+=' 来自压缩包内已核对的材料。';records.push(r)}
     else if(topic.test(body.replace(/\s/g,''))||parts.imageCount&&body.trim())warnings.push(prefix+'未同时识别到明确通知标题和要求，待核实，请查看原件，暂未上传')

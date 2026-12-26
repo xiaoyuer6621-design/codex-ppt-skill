@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id)
 const key=location.hash.slice(1)||sessionStorage.getItem('desk')
 if(key){sessionStorage.setItem('desk',key);history.replaceState(null,'','/')}
 let state={},cfg={},headers=[],choice='today',timer,working=false
-const options=['browser','url','archiveDir','aiConsent','sendImages','aiUrl','apiKey','model','clearKey','delay','historyWait','allowedHosts','retries','days']
+const options=['baidu','browser','url','archiveDir','aiConsent','sendImages','aiUrl','apiKey','model','clearKey','delay','historyWait','allowedHosts','retries','days']
 const cloud=['feishuUrl','folderToken','appId','appSecret','mainSheet']
 const pickNames={staff:'左边员工行',customers:'“客户”标签',rows:'中间客户行',chat:'右边聊天区',yesterday:'昨天'}
 function message(s,err=false){
@@ -79,13 +79,19 @@ function draw(v){
  const r=v.run
  if(changed){$('from').max=$('to').max=v.today;select(choice)}
  $('scheduleText').textContent=v.auto?'每日 '+v.time:'每日定时'
- $('destination').textContent=v.cloud?'已连接飞书 · 找到一份，上传一份':'仅存本机 · 连接飞书后才能上传'
+ $('destination').textContent=v.cloud?(v.pendingFiles?'表格已连接 · 有原件待补传':'已连接飞书表格 · 原件上传结果见进度'):'仅存本机 · 连接飞书后才能上传'
+ $('searchRule').textContent=v.baidu?'截图只作线索。试读和收集都会用比赛关键词搜百度，找到并核实官方原件才登记。':'百度检索已关闭，只收文件，跳过图片。可在设置中开启。'
+ $('pendingBox').hidden=!v.pendingFiles
+ $('pendingText').textContent='有 '+(v.pendingFiles||0)+' 份原件待补传，已保存在本机。'
+ $('retryFiles').disabled=r.active||v.busy||working
+ $('dayHint').hidden=!r.dayHint
+ $('dayHint').textContent=r.dayHint||''
  $('setupCloud').textContent=v.cloud?'飞书设置':'连接飞书'
  $('state').textContent=(r.mode?r.mode+' · ':'')+(r.paused?'已暂停':r.phase)
  $('seen').textContent=r.seen;$('added').textContent=r.added;$('nothing').textContent=r.noFile
  $('same').textContent=r.duplicate+r.skipped
  $('materialInfo').hidden=!!r.quick||!r.date
- $('materialInfo').textContent=(r.employee||(r.active?'正在识别员工':'未确认员工'))+'　·　'+(r.selected||r.trial?'只看当前对话，不切换客户':'已尝试 '+(r.tried||0)+' 位客户')+'　·　发现图片 '+(r.pictures||0)+' 处　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.trial?'试读，未上传':r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　聊天未核实 '+r.unconfirmed+' 位':'')
+ $('materialInfo').textContent=(r.employee||(r.active?'正在识别员工':'未确认员工'))+'　·　'+(r.selected||r.trial?'只看当前对话，不切换客户':'已尝试 '+(r.tried||0)+' 位客户')+'　·　发现图片 '+(r.pictures||0)+' 处　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.trial?'试读，未上传':r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.baiduQueries?'　·　百度检索 '+r.baiduQueries+' 次，核实原件 '+r.baiduFiles+' 份':'')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　聊天未核实 '+r.unconfirmed+' 位':'')
  $('customerStatus').hidden=r.trial||!r.progress?.length
  $('customerStatus').textContent=(r.progress||[]).join('\n')
  for(const el of document.querySelectorAll('[data-date],#from,#to'))el.disabled=r.active
@@ -203,6 +209,13 @@ async function go(b){
      $('options').close();message('设置已保存');break
    }
    case 'savePlan':await api('save',{data:fields(['auto','time','startup','scheduleToday'])});$('plan').close();message('定时设置已保存');break
+   case 'retryFiles':{
+    if(!state.pendingFiles)break
+    if(!confirm('将已登记的待补传原件上传到飞书设置中当前保存的文件夹，并补上表格链接。继续吗？'))break
+    message('正在核实记录和补传原件…')
+    message(await api('retryFiles'))
+    break
+   }
    case 'checkDrive':await checkDrive();break
    case 'bind':{
     const data=fields(cloud)

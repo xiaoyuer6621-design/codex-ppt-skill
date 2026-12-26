@@ -1,7 +1,7 @@
 'use strict'
 // Executed as a single browser evaluation, including inside an iframe. Never
 // infer a date from a file name, a deadline in the conversation, or an unanchored clock.
-function inspectDay(chat,{date,today,keepNodes=false,screen=null,customerOnly=false}={}){
+function inspectDay(chat,{date,today,keepNodes=false,screen=null,customerOnly=false,hintImages=false}={}){
  // Playwright serializes this function. Every enclosing host must be unobstructed.
  function hitAt(n,x,y){
   const tree=n.getRootNode()
@@ -366,6 +366,15 @@ function inspectDay(chat,{date,today,keepNodes=false,screen=null,customerOnly=fa
   }
   return evidence.size===1?[...evidence][0]:'unsure'
  }
+ // A current-chat hint only inspects the geometry of an image that is already
+ // on screen. Do not take its pixels, source, labels, text or element handle.
+ const visiblePicture=n=>{
+  if(!n.matches('img,canvas')||!inView(n)||n.closest('[class*="avatar" i],[class*="emoji" i],[class*="head-img" i],[class*="headimg" i],[class*="face-icon" i],[class*="sticker" i],[class*="qrcode" i],[class*="icon" i],nav,form,header,footer,.file-card,button,[role=button]'))return false
+  const r=n.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2
+  if(r.width<24||r.height<90||r.width<78&&(r.height<130||r.height<r.width*2.6)||r.width*r.height<3840)return false
+  if(x<Math.max(0,bounds.left)||x>Math.min(win.innerWidth,bounds.left+bounds.width*.53)||y<=top||y>=bottom)return false
+  return hitAt(n,x,y)===n
+ }
  const nonMessage=/^(?:[.。\s…]*|(?:点击)?(?:加载|查看更多|加载更多|没有更多|暂无更多|已加载全部|已经到达顶部|已到顶部|没有更早)(?:历史|聊天|消息|记录|数据|中|了|的|[.。…\s])*)$/
  let separator='',prior='',priorTime=''
  for(const root of units){
@@ -377,7 +386,7 @@ function inspectDay(chat,{date,today,keepNodes=false,screen=null,customerOnly=fa
   const ownDay=days.size===1?[...days][0]:''
   const typed=rows.has(root)||scope.some(n=>rows.has(n))
   const payload=scope.some(n=>n.matches(media))||typed
-  const label=norm(root.innerText)
+  const label=payload?'':norm(root.innerText)
   if(!payload&&!local.length&&nonMessage.test(label))continue
   const bound=scope.some(n=>isolated.has(n))
   if(days.size>1||scope.some(n=>clashes.has(n)||isolated.has(n)&&isolated.get(n)!==root)||
@@ -398,7 +407,13 @@ function inspectDay(chat,{date,today,keepNodes=false,screen=null,customerOnly=fa
   if(bound){separator='';prior='';priorTime=''}
   if(!day){if(payload||time||label&&!nonMessage.test(label))out.undated++;continue}
   addDay(day,seen)
-  if(day!==date)continue
+  if(day!==date){
+   if(hintImages&&customerOnly&&!keepNodes&&seen&&ownDay===day&&day<=today&&time&&
+     local.some(m=>m.day===day&&m.time)&&scope.some(visiblePicture)&&sideOf(root,scope)==='customer'){
+    if(!out.otherImageDay||Math.abs(dayValue(day)-dayValue(date))<Math.abs(dayValue(out.otherImageDay)-dayValue(date)))out.otherImageDay=day
+   }
+   continue
+  }
   out.count++
   if(seen)out.visibleCount++
   addTime(time,'firstTime','lastTime')

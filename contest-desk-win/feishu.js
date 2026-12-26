@@ -249,7 +249,7 @@ module.exports=class Feishu{
   // Each optional read gets a separate short deadline and is never retried.
   const aux=async path=>{
    try{
-    const reply=await fetch('https://open.feishu.cn/open-apis'+path,{headers:{Authorization:'Bearer '+this.token},redirect:'error',signal:AbortSignal.timeout(6500)})
+    const reply=await fetch('https://open.feishu.cn/open-apis'+path,{headers:{Authorization:'Bearer '+this.token,'Content-Type':'application/json; charset=utf-8'},redirect:'error',signal:AbortSignal.timeout(6500)})
     const d=await reply.json()
     if(reply.ok&&d?.code===0)return {ok:true,data:path==='/bot/v3/info'?d.bot||d.data?.bot:d.data}
     return {ok:false,code:Number(d?.code)||reply.status}
@@ -268,12 +268,19 @@ module.exports=class Feishu{
    result.code=Number(e.code)||0
    result.logId=e.logId||''
    if(result.code===1061004){
-    const read=meta.ok?'应用能读取目标目录，飞书仍拒绝上传。':
-     meta.code===1061004||meta.code===91403?'飞书同时拒绝了读取目录信息和写入测试文件。':
-     meta.code===1061003?'未找到这个目录。请从已授权的文件夹重新复制链接。':
-     '飞书拒绝写入。未能单独验证目录读取权限。'
-    const check=result.bot?'核对上方应用与群机器人是否一致。':'未取得机器人名称，请核对应用 ID。'
-    result.message=read+check+'请确认第二栏指向已授权的文件夹，且应用发布范围包含文件夹所有者。若都正确，用自己新建的空文件夹对同一群开放编辑再测试，或将日志号交给飞书支持。'
+    // The optional explorer v2 read returns 912xx errors independently of
+    // the v1 upload. Keep the upload error and its log ID as the primary result.
+    const code=meta.code
+    const read=meta.ok?'应用能读取该文件夹，但飞书拒绝上传。':
+     [91204,91403,1061004].includes(code)?'飞书同时拒绝了读取文件夹信息和上传测试文件。':
+     [91203,91402,1061003].includes(code)?'未找到该文件夹，飞书拒绝上传。':
+     code===91205?'该文件夹已删除，飞书拒绝上传。':
+     code===99991672?'飞书拒绝上传。另缺少读取文件夹信息的接口权限，无法单独确认能否读取。':
+     code?'飞书拒绝上传，未能核实文件夹读取权限。':'飞书拒绝上传。读取文件夹信息时未收到有效回复。'
+    const check=[91203,91205,91402,1061003].includes(code)?
+     '请打开可用的原件文件夹，重新复制地址栏的完整链接，替换第二栏。':
+     (result.bot?'':'未取得机器人名称，请核对应用 ID。')+'请确认第二栏对应的文件夹已给应用所在群可编辑权限，且已发布版本的可用范围包含该文件夹所有者。'
+    result.message=read+(code?'（目录查询码 '+code+'）':'')+'\n'+check+'\n若仍失败，请在飞书开发者后台「日志检索」中将本次上传日志转发给飞书客服。'
    }else if(result.code===99991672){
     result.message='请在飞书开发者后台核对该应用已发布版本的云空间文件上传接口权限。'
    }else if(result.code===1061003){

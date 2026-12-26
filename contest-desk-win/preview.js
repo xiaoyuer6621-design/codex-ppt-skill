@@ -34,9 +34,12 @@ function selectImage(chat,{href,candidate,previous,day}){
   if(day&&!day.nodes.includes(img))continue
   if(!img||!img.isConnected||img.closest(blocked)||hidden(img))continue
   const kind=candidate?.kind||'img'
+  const r=img.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2
+  const tall=day?.customerCount>0&&candidate&&r.width>=24&&r.height>=130&&r.height>=r.width*2.6&&r.width*r.height>=3840&&
+   x<bounds.left+bounds.width*.53&&!img.closest('[class*="icon" i],[class*="sticker" i],.file-card')
   let src=''
   if(kind==='img'){
-   if(img.tagName!=='IMG'||!img.complete||img.naturalWidth<68||img.naturalHeight<68)continue
+   if(img.tagName!=='IMG'||!img.complete||img.naturalWidth<(tall?24:68)||img.naturalHeight<(tall?130:68))continue
    src=img.currentSrc||img.src||img.getAttribute('data-src')||img.getAttribute('data-original')
   }else if(kind==='bg'){
    if(!img.matches('div,span,figure,i,p')||img.querySelector('input,button,a,canvas,img')||img.innerText.trim())continue
@@ -44,12 +47,11 @@ function selectImage(chat,{href,candidate,previous,day}){
    if(!m)continue
    src=m[1]||m[2]||m[3]
   }else if(kind==='canvas'){
-   if(img.tagName!=='CANVAS'||img.width<80||img.height<80||img.width*img.height>26000000)continue
+   if(img.tagName!=='CANVAS'||img.width<(tall?24:80)||img.height<(tall?130:80)||img.width*img.height>26000000)continue
   }else continue
   if((candidate?candidate.src:href)!==src)continue
   if(kind!=='canvas'&&!/^(?:blob:|https?:|data:image\/(?:png|jpeg|webp|gif|bmp);base64,)/i.test(src))continue
-  const r=img.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2
-  if(r.width<60||r.height<60||x<=bounds.left||x>=bounds.right||y<=bounds.top||y>=bounds.bottom)continue
+  if(!tall&&(r.width<60||r.height<60)||x<=bounds.left||x>=bounds.right||y<=bounds.top||y>=bounds.bottom)continue
   if(!img.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
   const box=img.closest(allowed)
   const msg=img.closest(message)
@@ -58,7 +60,7 @@ function selectImage(chat,{href,candidate,previous,day}){
   const incoming=img.closest('[data-sender=customer],[data-role=customer],[data-direction=in],.incoming,.received,.from-customer,.is-left,.chat-left,.msg-left,.message-left')
   const outgoing=img.closest('[data-sender=staff],[data-direction=out],.outgoing,.is-right,.message-right,.msg-right,.chat-right')
   const customerSide=x<bounds.left+bounds.width*.53&&r.left<bounds.left+bounds.width*.31&&!outgoing
-  const sizeOK=r.width>=108&&r.height>=84&&r.width>=r.height*.25&&r.width<=r.height*3.5
+  const sizeOK=tall||r.width>=108&&r.height>=84&&r.width>=r.height*.25&&r.width<=r.height*3.5
   const group=msg&&chat.contains(msg)&&msg!==chat?msg:img.parentElement===chat?img:img.parentElement
   const adjacent=!day&&[group.previousElementSibling,group.nextElementSibling].some(n=>n&&chat.contains(n)&&n.innerText?.length<180&&/按(?:照)?这个要求|比赛要求|参赛要求|照这个做|比赛通知|按这个通知|按图中要求/.test(n.innerText))
   const intent=candidate?.near===true||adjacent||!!(incoming&&chat.contains(incoming))
@@ -104,16 +106,20 @@ function readLarger(el){
  const w=canvas?el.width:photo?el.naturalWidth:b.width,h=canvas?el.height:photo?el.naturalHeight:b.height
  if(photo&&!el.complete||w*h>26000000||Math.max(w,h)<300||Math.min(w,h)<120||!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})||el.closest('[hidden],[inert],a,button,.viewer-list,.viewer-footer,.layui-layer-setwin,.ivu-modal-footer'))return null
  if(/付款|收款|转账|发票|报价单|银行卡|身份证|二维码|头像|私密|表情|qrcode|avatar/i.test([el.alt,el.title,el.className,el.getAttribute('aria-label')].join(' ')))return null
- if(b.width<110||b.height<110||hitAt(el,b.left+b.width/2,b.top+b.height/2)!==el)return null
+ const tall=!bg&&h>=w*2.6&&b.width>=26&&b.height>=300&&b.height>=b.width*2.6
+ if(!tall&&(b.width<110||b.height<110)||hitAt(el,b.left+b.width/2,b.top+b.height/2)!==el)return null
  if(bg&&(!/^url\(/.test(getComputedStyle(el).backgroundImage)||el.innerText?.trim()||el.childElementCount))return null
  if(!bg)try{
-  const factor=Math.min(1,2900/Math.max(w,h)),c=doc.createElement('canvas')
-  c.width=Math.round(w*factor);c.height=Math.round(h*factor)
-  const context=c.getContext('2d')
-  context.fillStyle='white';context.fillRect(0,0,c.width,c.height)
-  context.drawImage(el,0,0,c.width,c.height)
-  const result=c.toDataURL('image/png')
-  if(result.length<=10*1024*1024)return {png:result.split(',')[1]}
+  const c=doc.createElement('canvas')
+  for(const maxEdge of h>=w*2.6&&h>2900?[8500,2900]:[2900]){
+   const factor=Math.min(1,maxEdge/Math.max(w,h))
+   c.width=Math.round(w*factor);c.height=Math.round(h*factor)
+   const context=c.getContext('2d')
+   context.fillStyle='white';context.fillRect(0,0,c.width,c.height)
+   context.drawImage(el,0,0,c.width,c.height)
+   const result=c.toDataURL('image/png')
+   if(result.length<=10*1024*1024)return {png:result.split(',')[1]}
+  }
  }catch{}
  // For cross-origin content only screenshot the unobstructed media, never a dialog.
  if(b.width*b.height>6000000||b.left<0||b.top<0||b.right>innerWidth||b.bottom>innerHeight)return null
@@ -170,7 +176,8 @@ async function openPreview(b,chat,href,check,candidate){
     await wait(180)
     const ids=await image.evaluateAll(nodes=>nodes.map((im,i)=>[im,i]).filter(([n])=>{
      const r=n.getBoundingClientRect()
-     return !n.closest('.viewer-list,.viewer-footer,[hidden],.layui-layer-setwin')&&r.width>=110&&r.height>=110&&n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&
+     const tall=n.matches('img,canvas')&&r.width>=26&&r.height>=300&&r.height>=r.width*2.6
+     return !n.closest('.viewer-list,.viewer-footer,[hidden],.layui-layer-setwin')&&(tall||r.width>=110&&r.height>=110)&&n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&
       (n.matches('img,canvas')||n.childElementCount===0&&/^url\(/.test(getComputedStyle(n).backgroundImage))
     }).map(a=>a[1]))
     if(ids.length!==1){last='';continue}
