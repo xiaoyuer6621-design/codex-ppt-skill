@@ -39,7 +39,6 @@ async function loadSettings(){
 }
 function select(which){
  choice=which
- $('located').hidden=true
  for(const b of document.querySelectorAll('[data-date]')){b.classList.toggle('sel',b.dataset.date===choice);b.setAttribute('aria-pressed',b.dataset.date===choice)}
  $('dates').hidden=choice!=='custom'
  if(which!=='custom')$('from').value=$('to').value=state[which]
@@ -62,10 +61,9 @@ function draw(v){
  $('customerStatus').hidden=r.trial||!r.progress?.length
  $('customerStatus').textContent=(r.progress||[]).join('\n')
  for(const el of document.querySelectorAll('[data-date],#from,#to'))el.disabled=r.active
- $('locate').disabled=r.active||working||!v.open
  $('tryCurrent').disabled=$('switchCheck').disabled=r.active
  $('tryResult').hidden=!r.trial
- $('tryResult').textContent=!r.trial?'':r.active?'试读当前客户在 '+r.date+' 的聊天，等待消息和附件加载。请勿操作芝麻，本次不上传。':v.preview?[v.preview.summary,...v.preview.records,...v.preview.warnings.slice(0,5),v.preview.records.length?'正式上传请选日期，点蓝色开始按钮。':''].filter(Boolean).join('\n'):'本次试读未完成，未上传。'
+ $('tryResult').textContent=!r.trial?'':r.active?'试读当前客户在 '+r.date+' 的聊天，等待消息和附件加载。请勿操作芝麻，本次不上传。':v.preview?[v.preview.summary,...v.preview.records,...v.preview.warnings.slice(0,5),v.preview.records.length?'正式上传请选日期，点蓝色开始按钮。':''].filter(Boolean).join('\n'):'本次试读还没读到所选日期的消息或附件，请看下方原因。'
 
  $('switchReport').hidden=!r.quick
  $('switchReport').textContent=r.quick?(r.active?(r.employee?r.employee+' · ':'')+'正在上翻并核对 '+r.date+' 的消息，不下载附件…':(r.employee?r.employee+' · ':'')+r.date+' 试翻已确认 '+r.seen+' 位，未确认 '+r.unconfirmed+' 位。没有下载或上传文件。'+(r.failed?'请看下方跳过原因。':r.seen?'点蓝色按钮正式收集。':'没有可核对的客户。')):''
@@ -104,14 +102,6 @@ async function go(b){
   }
   switch(b.id){
    case 'open':$('error').hidden=true;message('正在打开芝麻，请稍候…');message(await api('open'));break
-   case 'locate':{
-    const note=$('located')
-    note.hidden=false
-    note.textContent='请在芝麻右侧点一条消息旁的日期和时间（通常是红色），按 Esc 取消。'
-    try{note.textContent=await api('locate',{from:$('from').value})}
-    catch(e){note.textContent=e.message;throw e}
-    break
-   }
    case 'tryCurrent':{
     if(!state.open)throw Error('请先点“打开芝麻”，在中间点开一位有比赛文件的客户')
     $('error').hidden=true

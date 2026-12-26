@@ -15,7 +15,8 @@ function inspectHistory(e,move){
  if(move==='point'){
   const r=e.getBoundingClientRect()
   for(const [a,b] of [[.51,.36],[.32,.43],[.71,.55],[.48,.67]]){
-   const x=r.width*a,y=r.height*b
+   const x=Math.max(0,-r.left)+(Math.min(innerWidth,r.right)-Math.max(0,r.left))*a
+   const y=Math.max(0,-r.top)+(Math.min(innerHeight,r.bottom)-Math.max(0,r.top))*b
    const hit=e.ownerDocument.elementFromPoint(x+r.left,y+r.top)
    if(hit&&e.contains(hit)&&!hit.closest('a,input,textarea,button,video,iframe,select,[role=button],[contenteditable=true]'))return {x,y}
   }
@@ -69,6 +70,14 @@ function joinHistory(parts){
  return lines.join('\n').trim()
 }
 async function walk(b,initial,refresh,capture){
+ const lease={cache:new Map(),handle:null}
+ try{return await walkScreens(b,initial,refresh,capture,lease)}
+ finally{
+  if(lease.handle)await lease.handle.dispose().catch(()=>{})
+  lease.cache.clear()
+ }
+}
+async function walkScreens(b,initial,refresh,capture,lease){
  const scope=b.scope?.date?{date:b.scope.date,today:b.scope.today}:null
  const inspectDay=scope?require('./day.js').inspectDay:null
  let chat=initial,historyPages=0,steps=0,upComplete=false
@@ -134,6 +143,38 @@ async function walk(b,initial,refresh,capture){
  const dates=()=>earliest?'右栏显示 '+earliest+(latest!==earliest?' 至 '+latest:''):
   stamps?'右栏有日期，但无法对应到具体消息':clocks?'右栏只有时分，没有对应日期':'右栏未读到消息时间'
  const movement=()=>'最大可滚动 '+maxTravel+' 像素，已确认上翻 '+upPixels+' 像素'
+ let attempted=false,readRed=0,redSpots=0,seenSlots=0,clockFault=false,loggedScreen=false,loggedDom=false
+ const report=()=>clockFault?'本机数字识别未完成':redSpots?'红色时间候选 '+redSpots+' 处，识别完整时间 '+readRed+' 处':seenSlots?'检查了 '+seenSlots+' 处消息标题，没有可核实的红色时间':'未找到可读取的消息标题'
+ const readWindow=async()=>{
+  if(lease.handle){await lease.handle.dispose().catch(()=>{});lease.handle=null}
+  let day=await chat.evaluate(inspectDay,scope,{timeout:3200}).catch(()=>null)
+  if(!day)return null
+  if(day.redCount&&!loggedDom){
+   loggedDom=true
+   log('已找到消息行的红色时间，正在按 '+scope.date+' 核对日期')
+  }
+  // A busy panel may still show old gray dates and hide the selected day's
+  // graphic time labels. Avoid taking any screenshots of normal chat content.
+  if((!day.visibleCount||day.undated)&&b.p?.screenshot){
+   const {scanClock}=require('./red-clock.js')
+   const result=await scanClock(chat,b.p,lease.cache,b.gate).catch(()=>{clockFault=true;return null})
+   await b.gate()
+   if(result){
+    seenSlots=Math.max(seenSlots,result.candidates)
+    redSpots=Math.max(redSpots,result.red)
+    readRed=Math.max(readRed,result.read)
+    if(result.screen){
+     lease.handle=result.screen
+     day=await chat.evaluate(inspectDay,{...scope,screen:lease.handle},{timeout:4000}).catch(()=>null)
+     if(day?.screenCount&&!loggedScreen){
+      loggedScreen=true;log('本机已识别红色时间并核对消息归属，'+report())
+     }
+    }
+   }
+   if(!attempted&&(!day||!day.earliest)){log('自动检查右栏。'+report());attempted=true}
+  }
+  return day
+ }
  let generation=0
  const stable=async()=>{
   const start=Date.now()
@@ -161,7 +202,7 @@ async function walk(b,initial,refresh,capture){
       const now=await inspect('')
       if(now&&!now.busy&&!now.empty&&now.sig===s.sig&&Math.abs(now.top-s.top)<2){
        if(!scope)return now
-       const day=await chat.evaluate(inspectDay,scope,{timeout:2600}).catch(()=>null)
+       const day=await readWindow()
        const check=day&&await inspect('')
        if(check&&!check.busy&&check.sig===now.sig&&Math.abs(check.top-now.top)<2){
         rememberDay(day,check)
@@ -295,7 +336,7 @@ async function walk(b,initial,refresh,capture){
     state=await stable()
    }
    stalled=state.sig===previous.sig&&Math.abs(state.top-previous.top)<1?stalled+1:0
-   if(stalled>=3)historyFail('聊天区无法继续向上翻'+(scope?'，'+movement()+'，请点「定位聊天」':'，待重试'))
+   if(stalled>=3)historyFail('聊天区无法继续向上翻'+(scope?'，'+movement()+'，请打开右侧“消息”并重试':'，待重试'))
    lastPage='';continue
   }
   if(lastPage!==state.sig){
@@ -356,7 +397,14 @@ async function walk(b,initial,refresh,capture){
   }
   prior=sig;stuck=0
   if(!scope||state.day.visibleCount||state.day.count&&!state.day.visibleBefore&&!state.day.visibleAfter){
-   await capture(chat,state)
+   // The reader and each preview/download guard share exactly the same
+   // validated DOM nodes. An old handle expires as soon as the view changes.
+   if(lease.handle){
+    if(!await lease.handle.evaluate(s=>s.valid()).catch(()=>false))historyFail('读取时间时消息刷新，已取消这次读取')
+    b.scope.screen=lease.handle
+   }
+   try{await capture(chat,state)}
+   finally{if(lease.handle&&b.scope)delete b.scope.screen}
    windows++;readDay=true
   }
   if(scope&&state.day.visibleAfter&&readDay){
@@ -369,7 +417,7 @@ async function walk(b,initial,refresh,capture){
    if(tail.atBottom&&state.sig===tail.sig){
     if(scope&&!readDay){
      log(dates()+'，'+movement()+'，未读取其他日期的资料')
-     const hint=earliest&&(scope.date<earliest||scope.date>latest)?'请核对所选日期或点「定位聊天」':'请点「定位聊天」并选右侧带时间的消息'
+     const hint=earliest&&(scope.date<earliest||scope.date>latest)?'请核对所选日期':report()+'，窗口高 '+Math.round(state.height)+' 像素，'+movement()
      historyFail('无法核实 '+scope.date+' 的聊天时间，'+dates()+'，'+hint+'，未读取其他日期的资料')
     }
     log(scope?'已核对 '+scope.date+' 的聊天 '+windows+' 段，实际上翻 '+up+' 次':'已核对到对话末尾，共查看 '+windows+' 段')

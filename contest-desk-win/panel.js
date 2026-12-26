@@ -77,23 +77,34 @@ function rightSide(row,oldPath){
  // Find the *painted* sender/time lines, independently of the previous CSS
  // path. A generic wrapper can include a fixed header, download history and
  // several cached conversations. Count evidence at its actual text position.
- const stamps=new Map()
+ const stamps=new Map(),painted=new Map()
  if(doc.createTreeWalker&&doc.createRange){
-  const skip='nav,header,footer,button,script,style,form,textarea,a,menu,[role=toolbar],[role=menu],[role=dialog],[aria-hidden=true],.file-card,.attachment,.quote,.avatar,.customer-list,.staff-list'
-  const full=/(?:^|\D)(?:(?:(?:20)?\d{2}[-./年])?\d{1,2}[-./月]\d{1,2}日?|今天|昨天|前天)\s*(?:上午|下午)?\s*\d{1,2}:\d{2}/
+  const skip='nav,footer,button,script,style,form,textarea,a,menu,[role=toolbar],[role=menu],[role=dialog],[aria-hidden=true],.file-card,.attachment,.quote,blockquote,.avatar,.customer-list,.staff-list'
+  const msgHeader='article,li,[role=listitem],[data-message-id],[data-msg-id],[data-message-time],[data-msg-time],.msg-item,.message-item,.chat-item,.message-row,.msg-row,.incoming,.outgoing'
+  const full=/(?:^|\D)((?:(?:(?:20)?\d{2}[-./年])?\d{1,2}[-./月]\d{1,2}日?|今天|昨天|前天)\s*(?:上午|下午)?\s*\d{1,2}:\d{2})/
   const clock=/\d{1,2}:\d{2}/
   const tools=/导出聊天|下载中心|最新置顶|截止|报送|提交时间|更新时间|服务时间/
   const walk=doc.createTreeWalker(doc.body,4)
   const pos=doc.createRange()
   const found=new Set()
-  function mark(el,txt){
+  function mark(el,txt,match,target=stamps){
    if(found.has(el)||el.closest(skip)||!visible(el))return
-   if(txt)pos.selectNodeContents(txt)
+   if(el.closest('header')&&!el.closest(msgHeader))return
+   if(txt){
+    pos.selectNodeContents(txt)
+    // The complete time may be on-screen while the sender name extends
+    // past the right edge of a wide page. Hit-test only the time token.
+    if(match){
+     const i=txt.data.indexOf(match[1])
+     if(i>=0){pos.setStart(txt,i);pos.setEnd(txt,i+match[1].length)}
+    }
+   }
    const b=txt?pos.getBoundingClientRect():rect(el)
-   if(b.left<minLeft||b.right>width+24||b.width<1||b.height<1||b.bottom<=top||b.top>=height)return
+   if(b.left<minLeft||b.width<1||b.height<1||b.bottom<=top||b.top>=height)return
    // Text nodes in a covered scroller still have rectangles, even outside
    // that scroller. The document body behind them is not evidence of visibility.
-   const x=(b.left+b.right)/2,y=(b.top+b.bottom)/2
+   const x=(b.left+Math.min(b.right,width))/2,y=(b.top+b.bottom)/2
+   if(txt&&b.right>width+1)return
    if(y<=top||y>=height||x<minLeft||x>=width)return
    for(let p=el.parentElement;p&&p!==doc.body;p=p.parentElement){
     const st=getComputedStyle(p),r=rect(p)
@@ -101,22 +112,58 @@ function rightSide(row,oldPath){
     if(st.overflowX!=='visible'&&(x<r.left||x>=r.right))return
    }
    const t=doc.elementFromPoint(x,y)
-   if(!t||!el.contains(t))return
+   if(!t)return
+   if(!el.contains(t)){
+    // A non-interactive label is painted by its own message row. Never
+    // accept a sibling overlay, a covering old pane, or a page background.
+    let parent=el
+    while(parent&&parent!==doc.body&&getComputedStyle(parent).pointerEvents==='none')parent=parent.parentElement
+    if(!parent||parent===doc.body||parent===doc.documentElement||t!==parent)return
+   }
    found.add(el)
-   for(let p=el;p&&p!==doc.body&&!p.contains(row);p=p.parentElement)stamps.set(p,(stamps.get(p)||0)+1)
+   for(let p=el;p&&p!==doc.body&&!p.contains(row);p=p.parentElement)target.set(p,(target.get(p)||0)+1)
   }
   for(let t;(t=walk.nextNode());){
    if(t.length>200)continue
-   const s=t.data.normalize('NFKC').trim(),el=t.parentElement
+   const s=t.data.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g,'').trim(),el=t.parentElement
    if(!el||!clock.test(s)||tools.test(s))continue
-   if(full.test(s)){mark(el,t);continue}
+   const match=full.exec(s)
+   if(match){mark(el,t,match);continue}
    if(s.length>24)continue
    const line=el.parentElement?.textContent||''
    if(line.length<=150&&!tools.test(line)&&full.test(line))mark(el,t)
   }
-  for(const el of doc.querySelectorAll('time[datetime],[data-send-time],[data-message-time],[data-msg-time],[data-timestamp]')){
-   const raw=el.getAttribute('datetime')||el.dataset?.sendTime||el.dataset?.messageTime||el.dataset?.msgTime||el.dataset?.timestamp||''
+  for(const el of doc.querySelectorAll('time[datetime],[data-send-time],[data-message-time],[data-msg-time],[data-timestamp],[data-time],[data-created-at],[data-create-time]')){
+   const raw=el.getAttribute('datetime')||el.dataset?.sendTime||el.dataset?.messageTime||el.dataset?.msgTime||el.dataset?.timestamp||el.dataset?.time||el.dataset?.createdAt||el.dataset?.createTime||''
    if((/^\d{10}(?:\d{3})?$/.test(raw)||full.test(raw.replace('T',' ')))&&!tools.test((el.textContent||'').slice(0,120)))mark(el)
+  }
+  // Some views paint dates from a CSS content rule on an empty time span.
+  // This helps choose a viewport only. Date attribution is checked separately.
+  for(const el of doc.querySelectorAll('time,[class*="time" i],[class*="date" i],[data-date]')){
+   if(found.has(el)||el.childElementCount>2||el.textContent.length>40||!visible(el))continue
+   const r=rect(el)
+   if(r.left<minLeft||r.top>height||r.bottom<top||r.height>64||r.width<1)continue
+   for(const pseudo of ['::before','::after']){
+    const value=getComputedStyle(el,pseudo).content||''
+    if(value.length<90&&full.test(value)&&!tools.test(value)){mark(el);break}
+   }
+  }
+  // A small, date-shaped drawing or a short highlighted label is only a
+  // weak hint for locating the pane. Do not read canvas pixels here, infer
+  // a date, or count it as a verified timestamp.
+  for(const el of doc.querySelectorAll('canvas,time,span,font,b,em,i,small,label,div')){
+   if(found.has(el)||el.childElementCount)continue
+   const s=(el.textContent||'').trim()
+   if(s.length>32||tools.test(s))continue
+   const r=rect(el)
+   if(r.width<54||r.width>184||r.height<7||r.height>38||r.width<3.1*r.height||r.top<top||r.bottom>height||r.left<minLeft||r.left>=width)continue
+   if(el.closest(skip+',.bubble,.message-text,.msg-text,[class*="emoji" i],[class*="avatar" i]'))continue
+   if(el.tagName==='CANVAS'){mark(el,null,null,painted);continue}
+   if(!s&&['::before','::after'].some(p=>full.test(getComputedStyle(el,p).content||''))){mark(el);continue}
+   const st=getComputedStyle(el)
+   const c=st.color.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+   if(c&&+c[1]>145&&+c[1]-c[2]>65&&+c[1]-c[3]>55&&
+      (s.length>=7&&/[:：./年\-]|\d{3}/.test(s)||!s&&/time|date/i.test(String(el.className))))mark(el,null,null,painted)
   }
  }
  const check=n=>{
@@ -141,12 +188,13 @@ function rightSide(row,oldPath){
    const times=(body.match(/\d{1,2}:\d{2}/g)||[]).length
    const pics=[...n.querySelectorAll('img,canvas,a[download]')].some(el=>rect(el).width>56&&!el.closest('[class*="avatar" i]')&&visible(el))
    const msg=!!n.querySelector('[data-message-id],[data-msg-id],[class*="bubble" i]')||/\.(?:docx?|pdf|xlsx?|pptx?|zip)(?:\s|$)/i.test(body)
-   if(!scroll&&!clipped&&n!==old&&!times&&!pics&&!msg)return
-   if(q.height<95&&!times&&!msg&&!pics&&n!==old)return
-   if(!front&&!times&&!pics&&!msg)return
    const timed=stamps.get(n)||0
+   const weak=front>=2&&(scroll||clipped||large)&&(painted.get(n)||0)
+   if(!scroll&&!clipped&&n!==old&&!times&&!pics&&!msg&&!timed&&!weak)return
+   if(q.height<95&&!times&&!msg&&!pics&&!timed&&n!==old)return
+   if(!front&&!times&&!pics&&!msg&&!timed)return
    const controls=/(?:导出聊天|下载中心|切换最新置顶)/.test(body.slice(0,180))
-   const score=(timed?26+Math.min(timed,6):0)-(controls?13:0)+(front?9+front*1.7:-6)+(q.left>=cut?5:0)+(q.right>width*.78?3:0)+(n===old?(pinned&&!preferTimed&&(times||pics||msg)?22:1):0)+(scroll?5:0)+((scroll||clipped)&&overflow?6:0)+(semantic?2:0)+
+   const score=(timed?26+Math.min(timed,6):weak?13+Math.min(weak*2,7):0)-(controls?13:0)+(front?9+front*1.7:-6)+(q.left>=cut?5:0)+(q.right>width*.78?3:0)+(n===old?(pinned&&!preferTimed&&(times||pics||msg)?22:1):0)+(scroll?5:0)+((scroll||clipped)&&overflow?6:0)+(semantic?2:0)+
      (times?12+Math.min(5,times):0)+(pics?7:0)+(msg?6:0)+Math.min(q.height/100,5)+Math.min(q.width/140,5)
      -Math.min(9,Math.max(0,q.top-top-46)/24)
    const inMessage=!!n.closest(messagePart)
@@ -154,7 +202,7 @@ function rightSide(row,oldPath){
    // chat itself. Only the viewport with real vertical range can reveal history.
    const movable=!inMessage&&q.height>=Math.min(120,(height-top)*.25)&&q.width>=Math.min(230,(width-cut)*.42)&&
     (scroll||clipped)&&(range>2||Math.abs(n.scrollTop)>1)
-   items.push({n,q,score,front,times,timed,inMessage,movable,native:scroll,hasMessages:!!(timed||times||pics||msg),hasScroll:scroll||clipped})
+   items.push({n,q,score,front,times,timed,weak,inMessage,movable,native:scroll,hasMessages:!!(timed||weak||times||pics||msg),hasScroll:scroll||clipped})
  }
  check(old)
  for(const n of stamps.keys())check(n)
@@ -172,9 +220,19 @@ function rightSide(row,oldPath){
    !p.n.contains(a.n)&&!a.n.contains(p.n)&&Math.abs(a.q.left-p.q.left)<30&&
    Math.abs(a.q.top-p.q.top)<35&&a.q.width>=p.q.width*.8&&a.q.height>=p.q.height*.75))
  const messages=active.filter(a=>a.hasMessages)
- const group=preferTimed?messages.filter(a=>a.timed):messages.length?messages:active
+ const group=messages.length?messages:active
  const containers=group.filter(p=>!p.inMessage)
- const reliable=containers.length?containers:group
+ const pool=containers.length?containers:group
+ // A saved position can point to a thin status strip or floating history
+ // widget after a re-render. Prefer the full message viewport under the
+ // tabs when the alternative has its own visible time and scroll surface.
+ const wide=p=>p.front>=2&&p.hasScroll&&(p.timed||p.weak)&&
+  Math.min(p.q.right,width)-p.q.left>=(width-cut)*.55&&
+  Math.min(p.q.bottom,height)-p.q.top>=(height-top)*.28
+ const likely=pool.some(wide)?pool.filter(p=>wide(p)||
+  Math.min(p.q.right,width)-p.q.left>=(width-cut)*.42&&
+  Math.min(p.q.bottom,height)-p.q.top>=Math.min(105,(height-top)*.2)):pool
+ const reliable=preferTimed?likely.filter(p=>p.timed):likely
  for(const p of reliable){
   // Ignore a cached pane still mounted behind its live sibling. A watermark
   // covering every eligible pane does not by itself disqualify the real one.

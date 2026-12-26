@@ -264,6 +264,7 @@ async function execute(date,kind,manual=true){
    if(ok&&!small&&date<today())db.set(scheduledKey(date),true)
   }catch(e){outcome=run.stop?'已停止':'未完成';if(!run.stop){run.failed++;issue(e)}else log('已手动停止')}
  finally{
+   await require('./red-clock.js').stopClock()
    await terminate()
    if(!quick&&!trial||run.stop)await close()
    else if(browser){browser.live=true;browser.afterTrial=true}
@@ -344,19 +345,6 @@ async function command(p){
      return '三栏已识别'
     }
     case 'close':await close();return '芝麻窗口已关闭'
-    case 'locate':{
-     if(!browser?.ctx)fail('请点“打开芝麻”，在会话记录里点开一名客户')
-     if(!isDate(p.from)||p.from>today())fail('请先选好日期')
-     const info=await browser.connect(true)
-     if(!info.selectors.rows||!info.selectors.customers)fail('请先进入“会话记录 → 按员工”，打开一位客户')
-     const selector=await browser.pick('timestamp')
-     const area=browser.root().locator(selector)
-     const check=await require('./conversation.js').describeChat(area,{today:today(),date:p.from},true)
-     if(!check?.found)fail((check?.info||'消息区已刷新')+'。没有保存定位，请换一条带完整日期的消息再点')
-     const selectors={...info.selectors,chat:selector,pin_chat:'1',time_pin:'1'}
-     persist({selectors,url:info.url});browser.c=config();browser.s=selectors
-     return '已定位。'+check.info+'。'+(check.hits?'可点“试翻 3 位”。':'当前加载的消息没有匹配 '+p.from+'，请核对日期或上翻。')
-    }
     case 'pick':{
      if(!browser)fail('请先打开专用浏览器')
      if(!['staff','customers','yesterday','rows','chat','empty','start','end','more','next','query','dateOpen','calendar'].includes(p.key))fail('未知标定项')

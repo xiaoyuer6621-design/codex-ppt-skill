@@ -1,9 +1,9 @@
 'use strict'
 // Executed as a single browser evaluation, including inside an iframe. Never
 // infer a date from a file name, a deadline in the conversation, or an unanchored clock.
-function inspectDay(chat,{date,today,keepNodes=false}={}){
+function inspectDay(chat,{date,today,keepNodes=false,screen=null}={}){
  const all=[...chat.querySelectorAll('*')],index=new Map(all.map((n,i)=>[n,i]))
- const out={stampCount:0,clockOnlyCount:0,indices:[],lines:[],fromCustomer:[],earliest:'',latest:'',count:0,undated:0,firstTime:'',lastTime:'',visibleFirstTime:'',visibleLastTime:'',visibleCount:0,visibleBefore:false,visibleAfter:false}
+ const out={stampCount:0,clockOnlyCount:0,paintedCount:0,redCount:0,screenCount:0,indices:[],lines:[],fromCustomer:[],earliest:'',latest:'',count:0,undated:0,firstTime:'',lastTime:'',visibleFirstTime:'',visibleLastTime:'',visibleCount:0,visibleBefore:false,visibleAfter:false}
  if(keepNodes){out.root=chat;out.nodes=[]}
  const iso=ms=>new Date(ms).toISOString().slice(0,10)
  today=today||iso(Date.now()+28800000)
@@ -26,7 +26,7 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
  const visible=new Set(),rows=new Set(),marks=new Map(),counts=new Map(),rowCounts=new Map()
  const media='img,canvas,a[href],a[download],[data-filename],[data-file-name],.file-card,.file-message,[style*="url("]'
  const pad=v=>String(v).padStart(2,'0')
- const norm=s=>String(s||'').normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g,'').replace(/\s+/g,' ').trim()
+ const norm=s=>String(s||'').normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g,'').replace(/[\u2010-\u2014\u2212]/g,'-').replace(/\s+/g,' ').trim()
  const hint=n=>/(?:^|[-_ ])(?:time|date|timestamp|datetime|stamp|msgtime|chattime|sendtime|createtime|msgdate|dateline|dateitem|timeline)(?:$|[-_ ])/i.test(String(n.className||''))||n.tagName==='TIME'
  const attrKeys=['data-message-time','data-msg-time','data-send-time','data-created-at','data-create-time','data-timestamp','datetime','data-time','data-date']
  const dayRe='(?:今天|今日|昨天|昨日|前天|(?:(?:20)?[0-9]{2}[-./年])?[0-9]{1,2}[-./月][0-9]{1,2}日?)'
@@ -72,8 +72,8 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
  }
  const within=(n,sel)=>{const a=n.closest(sel);return a&&a!==chat&&chat.contains(a)?a:null}
  const header=n=>!!n&&(n.tagName==='HEADER'||/(?:head|meta|sender|author|name|info|from|nickname|send-user|top-bar)/i.test(String(n.className||'')))
- const red=n=>{
-  const m=win.getComputedStyle(n).color.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/)
+ const red=(n,part=null)=>{
+  const m=win.getComputedStyle(n,part).color.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/)
   return !!m&&+m[1]>=150&&+m[1]-m[2]>65&&+m[1]-m[3]>55
  }
  // A generic content wrapper may contain the entire chat, including its time
@@ -158,6 +158,108 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
   if(!metadata&&!explicit&&!isRow&&!adjacent&&n.matches('p,pre,code')&&row)continue
   marks.set(n,{...t,explicit})
  }
+ // Independently follow a painted sender line to its own message. Some
+ // pages paint the date using CSS content or separate inline fragments.
+ // Red is a useful style hint, never evidence of which day to collect.
+ const byNode=new Map(),isolated=new Map(),clashes=new Set(),painted=new Set(),highlighted=new Set()
+ if(screen?.root===chat&&(!screen.valid||screen.valid())&&Array.isArray(screen.marks))for(const entry of screen.marks){
+  const n=entry?.node
+  if(!n||!visible.has(n)||!n.isConnected||!chat.contains(n)||!inView(n)||
+    !valid(entry.day)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry.time))continue
+  const prior=byNode.get(n)
+  if(prior&&(prior.day!==entry.day||prior.time!==entry.time))clashes.add(n)
+  byNode.set(n,{day:entry.day,time:entry.time})
+ }
+ const danger=/截止|截至|交稿|交付|报价|付款|支付|[￥¥]|提交|报送|报名|要在|请在|请于|之前|以后|前交|有效期|下载|附件|\.pdf|\.docx?|\.zip/i
+ const forbidden=content+',nav,menu,footer,form,[role=toolbar],[role=menu],[role=dialog],.attachment,.file-info,.file-title,.forward,.quote,.reply-preview,[class*="quoted" i]'
+ const pseudo=(n,which)=>{
+  const style=win.getComputedStyle(n,which)
+  if(style.display==='none'||style.visibility==='hidden'||Number(style.opacity)===0)return ''
+  const s=style.content
+  if(!s||s.length>180||!/^"[^"]+"$/.test(s))return ''
+  return norm(s.slice(1,-1).replace(/\\([a-fA-F0-9]{1,6})\s?/g,(_,v)=>String.fromCodePoint(Math.min(0x10ffff,parseInt(v,16)))))
+ }
+ const field=/(?:^|[^\d])((?:20)?\d{2}[-./年]\d{1,2}[-./月]\d{1,2}日?\s*(?:上午|下午|晚上|中午|凌晨|早上)?\s*\d{1,2}:\d\d(?::\d\d)?)(?![\d:])/
+ const senderStamp=line=>{
+  const s=norm(line).replace(/(\d)\s*([-.:年/月])\s*(?=\d)/g,'$1$2')
+  if(s.length>150||danger.test(s)||(s.match(/\d{1,2}:\d\d/g)||[]).length!==1)return null
+  const token=field.exec(s)?.[1]
+  if(!token)return null
+  const [before,after]=s.split(token).map(norm)
+  if(before&&after||notName.test(before+after)||/^(?:前|后|交|发|写|做|需|要)/.test(after))return null
+  const stamp=parse(token)
+  return stamp?.day&&stamp.time?stamp:null
+ }
+ const ownRow=(n,r)=>{
+  // Never extend a screen-derived date across message siblings. A plain
+  // sender line also needs a payload immediately below it in the same item.
+  const typed=within(n,record)
+  if(typed&&typed!==n)return typed
+  for(let x=n;x&&x.parentElement!==chat;x=x.parentElement){
+   const p=x.parentElement
+   if(!p||!visible.has(p)||p.childElementCount>8||p.matches(forbidden))break
+   const rect=p.getBoundingClientRect()
+   if(rect.height&&rect.top<r.top-42)break
+   const peers=[...p.children].filter(c=>visible.has(c)&&c!==x)
+   if(peers.some(c=>rows.has(c)||c.querySelector(record)))break
+   const below=peers.filter(c=>{
+    const q=c.getBoundingClientRect()
+    return q.height&&q.width&&q.top>=r.bottom-5&&!c.matches('[class*="avatar" i],[class*="head-img" i]')
+   })
+   if(!below.length)continue
+   if(below.length!==1||below[0].getBoundingClientRect().top>r.bottom+78)return null
+   const body=below[0]
+   if(marks.has(body)||[...body.querySelectorAll('*')].some(v=>marks.has(v)||byNode.has(v)))return null
+   if(body.matches(media+','+content)||body.querySelector(media+','+content)||norm(body.innerText))return p
+   return null
+  }
+  return null
+ }
+ for(const n of all){
+  if(!visible.has(n)||n.childElementCount>9||n.matches('video,object,input')||within(n,forbidden))continue
+  const obs=byNode.get(n)
+  if(!obs&&rows.has(n)&&n.childElementCount)continue
+  if(n.matches('img,canvas,svg')&&!obs)continue
+  if(n.textContent.length>155||n.querySelector('button,a,textarea,input,video,iframe,blockquote,.bubble,.msg-text,.message-text,.file-card,[data-filename]'))continue
+  const r=n.getBoundingClientRect()
+  if(!r.width||!r.height||r.height>56||!inView(n))continue
+  if(!obs&&n.childElementCount&&[...n.children].some(c=>visible.has(c)&&c.getBoundingClientRect().top>r.top+12))continue
+  const cx=(Math.max(bounds.left,r.left,0)+Math.min(bounds.right,r.right,win.innerWidth))/2
+  const cy=(Math.max(top,r.top)+Math.min(bottom,r.bottom))/2
+  const hit=chat.ownerDocument.elementFromPoint(cx,cy)
+  if(!hit||!(n.contains(hit)||hit!==chat&&hit.contains(n)&&chat.contains(hit)))continue
+  const before=pseudo(n,'::before'),after=pseudo(n,'::after')
+  const raw=norm(n.innerText??n.textContent)
+  const parts=n.childElementCount?[...n.childNodes].map(v=>v.nodeType===3||visible.has(v)?v.textContent:'').join(' '):raw
+  const line=norm([before,raw,after].join(' '))
+  if(danger.test(line))continue
+  const parent=n.parentElement
+  if(parent!==chat&&compact(parent)&&parent.getBoundingClientRect().height<=40&&danger.test(norm(parent.innerText)))continue
+  const dom=senderStamp(line)||senderStamp([before,parts,after].join(' '))
+  if(!obs&&!dom)continue
+  const isRed=red(n)||!!(before&&red(n,'::before')||after&&red(n,'::after'))
+  const headerLike=hint(n)||header(n)||parent!==chat&&header(parent)||isRed
+  const owner=ownRow(n,r)
+  if(!owner||owner===chat)continue
+  // A visual label must be at the top of its own row. Body text and
+  // attachment cards must not date unrelated files, even if colored red.
+  if(owner.getBoundingClientRect().top<r.top-(obs?46:42))continue
+  if(!obs&&!headerLike&&!before&&!after&&!marks.has(n)){
+   const sibling=[...parent.children].some(c=>c!==n&&visible.has(c)&&
+    Math.abs(c.getBoundingClientRect().top-r.top)<8&&!c.matches(forbidden)&&norm(c.innerText))
+   if(!sibling&&!n.childElementCount)continue
+  }
+  const alt=marks.get(n),t=dom||obs
+  if([alt,obs].some(m=>m&&(m.day&&m.day!==t.day||m.time&&m.time!==t.time)))clashes.add(n)
+  if(!alt?.day||!alt.time)marks.set(n,{...t,explicit:true})
+  if(!rows.has(owner))rows.add(owner)
+  if(obs||!alt?.day)isolated.set(n,owner)
+  if(dom)painted.add(owner)
+  if(isRed)highlighted.add(owner)
+  if(!rows.has(n)&&!n.querySelector('img,canvas,video,p,article,li'))expanded.add(n)
+ }
+ out.paintedCount=painted.size
+ out.redCount=highlighted.size
  // An outer row may carry explicit data attributes and a visible time label.
  // Keep conflicting stamps so the row is discarded, rather than guessing.
  for(const m of marks.values()){
@@ -218,7 +320,10 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
   const payload=scope.some(n=>n.matches(media))||typed
   const label=norm(root.innerText)
   if(!payload&&!local.length&&nonMessage.test(label))continue
-  if(days.size>1){out.undated++;separator='';prior='';priorTime='';continue}
+  const bound=scope.some(n=>isolated.has(n))
+  if(days.size>1||scope.some(n=>clashes.has(n)||isolated.has(n)&&isolated.get(n)!==root)||
+    bound&&new Set(local.map(m=>m.time).filter(Boolean)).size>1){out.undated++;separator='';prior='';priorTime='';continue}
+  if(bound&&scope.some(n=>isolated.has(n)&&byNode.has(n)))out.screenCount++
   if(ownDay&&ownDay!==prior){priorTime='';separator=''}
   if(ownDay){prior=ownDay;addDay(ownDay,seen)}
   if(!typed&&!payload&&ownDay&&local.length&&
@@ -231,6 +336,7 @@ function inspectDay(chat,{date,today,keepNodes=false}={}){
   if(!ownDay&&time&&priorTime&&time<priorTime){prior='';separator='';priorTime=''}
   const day=ownDay||separator||(time?prior:'')
   if(time&&day)priorTime=time
+  if(bound){separator='';prior='';priorTime=''}
   if(!day){if(payload||time||label&&!nonMessage.test(label))out.undated++;continue}
   addDay(day,seen)
   if(day!==date)continue

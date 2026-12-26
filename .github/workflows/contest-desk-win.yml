@@ -42,7 +42,7 @@ jobs:
         uses: actions/upload-artifact@v4
         if: steps.pack.outputs.ready == 'yes'
         with:
-          name: ContestDesk-Windows-2.2.5
+          name: ContestDesk-Windows-2.2.6
           path: contest-desk-win/dist/ContestDesk/
           compression-level: 6
           include-hidden-files: true

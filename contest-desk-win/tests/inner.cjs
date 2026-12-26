@@ -31,7 +31,7 @@ async function run(){
   assert.ok(logs.some(m=>m.includes('右栏显示 2028-06-17 至 2028-06-18')&&m.includes('可滚动 620 像素')))
   for(const [time,why] of [['','未读到消息时间'],['09:15','只有时分'],['28-06-19 09:15','右栏显示 2028-06-19']]){
    await list.evaluate((n,time)=>n.innerHTML='<div>没有更多消息了</div><div class="msg-item"><span class="time">'+time+'</span><p>敏感正文</p></div>',time)
-   await assert.rejects(walk(b,list,async()=>list,async()=>assert.fail('wrong-day capture')),e=>e.historyFailure&&e.message.includes('无法核实')&&e.message.includes(why)&&e.message.includes('定位聊天')&&!e.message.includes('敏感正文'))
+   await assert.rejects(walk(b,list,async()=>list,async()=>assert.fail('wrong-day capture')),e=>e.historyFailure&&e.message.includes('无法核实')&&e.message.includes(why)&&!e.message.includes('定位聊天')&&e.message.includes('未读取其他日期')&&!e.message.includes('敏感正文'))
   }
   assert.ok(logs.every(m=>!m.includes('敏感正文')))
   console.log('PASS nested chat under 4px scroll wrapper, real wheel, diagnostics and no off-day capture')

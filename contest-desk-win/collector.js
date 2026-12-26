@@ -46,6 +46,11 @@ module.exports=class Collector{
   for(const k of [...u.searchParams.keys()])if(/code|token|ticket|password|secret|state|auth|session/i.test(k))u.searchParams.delete(k)
   if(/code=|token=|ticket=|session=/i.test(u.hash))u.hash=''
   const prev=this.c.url&&new URL(this.c.url).origin===u.origin?this.s:{}
+  // A time calibration from a previous release can point at the toolbar.
+  if(prev.time_pin){
+   delete prev.time_pin
+   delete prev.pin_chat
+  }
   const selectors={...prev,...found}
   if(prev.frame!==found.frame&&found.frame)for(let k of ['staff','customers','rows','chat','yesterday'])if(!found[k])delete selectors[k]
   for(let k of Object.keys(prev))if(prev['pin_'+k])selectors[k]=prev[k]
@@ -330,7 +335,7 @@ module.exports=class Collector{
   const collect=async(fresh,state)=>{
    chat=fresh
    if(onlyScroll){
-    const range=await chat.evaluate(require('./day.js').inspectDay,scope,{timeout:3500})
+    const range=state.day||await chat.evaluate(require('./day.js').inspectDay,scope,{timeout:3500})
     remember(range)
     return
    }

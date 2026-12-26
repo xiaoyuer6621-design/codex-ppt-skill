@@ -179,7 +179,7 @@ async function currentChat(b,target){
  const key=b.s.chat
  let fresh=''
  if(b.c.simple){
-  if(b.scope?.date)fresh=await target.evaluate(rightSide,{key,preferTimed:true,timePin:!!b.s.time_pin}).catch(()=>'')
+  if(b.scope?.date)fresh=await target.evaluate(rightSide,{key,preferTimed:true,timePin:false}).catch(()=>'')
   if(!fresh)fresh=await target.evaluate(rightSide,{key,pin:!!b.s.pin_chat}).catch(()=>{b.panelIssue='定位右侧消息区时页面已刷新';return ''})
  }
  for(const selector of [fresh,key].filter(Boolean)){
@@ -319,7 +319,7 @@ async function switchAndRead(b,row,id,ctx){
   }
   if(!confirmed){
    const check=last?.identified&&!last.conflict&&await describeChat(panel,b.scope)
-   return {error:why+(check?'。'+check.info+'，可点「定位聊天」':'')}
+   return {error:why+(check?'。'+check.info+'，为避免串单未读附件':'')}
   }
   if(confirmed.uncertain)b.log((b.label||'当前客户')+' · 已用聊天标题和正文复核客户')
   if(!await verify())return {error:'读取前客户行已更换'}
