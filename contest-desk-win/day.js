@@ -1,10 +1,11 @@
 'use strict'
 // Executed as a single browser evaluation, including inside an iframe. Never
 // infer a date from a file name, a deadline in the conversation, or an unanchored clock.
-function inspectDay(chat,{date,today,keepNodes=false,screen=null}={}){
+function inspectDay(chat,{date,today,keepNodes=false,screen=null,customerOnly=false}={}){
  const all=[...chat.querySelectorAll('*')],index=new Map(all.map((n,i)=>[n,i]))
  const out={stampCount:0,clockOnlyCount:0,paintedCount:0,redCount:0,screenCount:0,indices:[],lines:[],fromCustomer:[],earliest:'',latest:'',count:0,undated:0,firstTime:'',lastTime:'',visibleFirstTime:'',visibleLastTime:'',visibleCount:0,visibleBefore:false,visibleAfter:false}
  if(keepNodes){out.root=chat;out.nodes=[]}
+ if(customerOnly)Object.assign(out,{customerCount:0,staffCount:0,unsureCount:0})
  const iso=ms=>new Date(ms).toISOString().slice(0,10)
  today=today||iso(Date.now()+28800000)
  date=date||today
@@ -307,6 +308,57 @@ function inspectDay(chat,{date,today,keepNodes=false,screen=null}={}){
   if(s&&(!out[first]||s<out[first]))out[first]=s
   if(s&&s>out[last])out[last]=s
  }
+ // Preserve both directions for time boundaries. Authorize text and controls
+ // separately, using the actual sender side, never the date highlight color.
+ const staff=outgoing+',.is-right,.sent,.from-employee,.from-self,[data-sender=employee],[data-role=employee],[data-direction=outgoing],[data-is-self=true]'
+ const client=incoming+',[data-sender=client],[data-role=client],[data-direction=incoming]'
+ const sideOf=(root,scope)=>{
+  const fromStaff=!!within(root,staff)||scope.some(n=>n.matches(staff))
+  const fromClient=!!within(root,client)||scope.some(n=>n.matches(client))
+  if(fromStaff)return fromClient?'unsure':'staff'
+  if(fromClient)return 'customer'
+  if(bounds.width<120)return 'unsure'
+  // A full-width flex row or a right-aligned long reply may begin on the
+  // left. Measure the painted clock itself, not the row or message width.
+  const evidence=new Set()
+  const vote=(r,threshold=.39)=>{
+   if(!r||r.width<2||r.height<2||r.height>62||r.width>bounds.width*.7)return
+   const x=((r.left+r.right)/2-bounds.left)/bounds.width
+   if(x<0||x>1)return
+   if(x<=threshold)evidence.add('customer')
+   if(x>=1-threshold)evidence.add('staff')
+  }
+  const range=chat.ownerDocument.createRange()
+  for(const n of scope){
+   const m=marks.get(n)
+   if(!m?.time)continue
+   // For mixed sender names and time stamps take only the clock's range.
+   // Limit the walk to a sender line; a time in the message is not evidence.
+   const short=compact(n)&&!n.querySelector('p,.file-message')
+   const walker=chat.ownerDocument.createTreeWalker(n,4)
+   let found=false
+   for(let t=walker.nextNode();t;t=walker.nextNode()){
+    const p=t.parentElement
+    if(!visible.has(p)||!short&&p!==n||within(p,forbidden))continue
+    const match=/[0-9０-９]{1,2}\s*[:：]\s*[0-9０-９]{2}/.exec(t.data)
+    if(!match)continue
+    range.setStart(t,match.index);range.setEnd(t,match.index+match[0].length)
+    vote(range.getBoundingClientRect());found=true
+   }
+   if(!found&&(short||byNode.has(n)))vote(n.getBoundingClientRect())
+  }
+  // A rendered avatar next to the header can identify the author even if
+  // their long name pushes the stamp into the middle. Ignore file icons.
+  const box=root.getBoundingClientRect()
+  for(const n of root.querySelectorAll('[class*="avatar" i],[class*="head-img" i],[class*="headimg" i],img')){
+   if(n.closest('[hidden],[aria-hidden=true],.quote,blockquote,.file-card,.attachment,.bubble,[class*="emoji" i],[class*="icon" i]'))continue
+   if(n.checkVisibility&&!n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))continue
+   const r=n.getBoundingClientRect()
+   if(r.width<14||r.width>54||r.height<14||r.height>54||Math.abs(r.width-r.height)>8||Math.abs(r.top-box.top)>18)continue
+   vote(r,.12)
+  }
+  return evidence.size===1?[...evidence][0]:'unsure'
+ }
  const nonMessage=/^(?:[.。\s…]*|(?:点击)?(?:加载|查看更多|加载更多|没有更多|暂无更多|已加载全部|已经到达顶部|已到顶部|没有更早)(?:历史|聊天|消息|记录|数据|中|了|的|[.。…\s])*)$/
  let separator='',prior='',priorTime=''
  for(const root of units){
@@ -344,8 +396,13 @@ function inspectDay(chat,{date,today,keepNodes=false,screen=null}={}){
   if(seen)out.visibleCount++
   addTime(time,'firstTime','lastTime')
   if(seen)addTime(time,'visibleFirstTime','visibleLastTime')
+  if(customerOnly){
+   const side=ownDay||separator&&time?sideOf(root,scope):'unsure'
+   out[side+'Count']++
+   if(side!=='customer')continue
+  }
   for(const n of scope){out.indices.push(index.get(n));if(keepNodes)out.nodes.push(n)}
-  const isCustomer=scope.some(n=>n.matches(incoming))&&!scope.some(n=>n.matches(outgoing))
+  const isCustomer=customerOnly||scope.some(n=>n.matches(incoming))&&!scope.some(n=>n.matches(outgoing))
   const parts=[]
   const walker=chat.ownerDocument.createTreeWalker(root,4)
   for(let t=walker.nextNode();t;t=walker.nextNode()){

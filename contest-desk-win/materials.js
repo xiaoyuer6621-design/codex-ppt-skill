@@ -205,7 +205,7 @@ function compactCards(root,{day,expected,focus,select}){
  const incoming='[data-sender=customer],[data-role=customer],[data-direction=in],.incoming,.received,.from-customer,.message-left,.msg-left,.chat-left'
  const card='[data-filename],[data-file-name],[data-file-id],[data-file-type],[class*="file" i],[class*="attach" i]'
  const controls='a,button,[role=button],[role=menuitem],[tabindex="0"],[data-action],[title*="下载"],[aria-label*="下载"],[class*="download" i]'
- const unsafe=/转发|删除|导出|撤回|付[款费]|收款|转账|支付|发票|收据|报价|开户|银行|客户信息|学员名单|参赛名单|报名表|身份证|个人简历|信息表|二维码|通讯录|下载中心|批量|链接|支付|扫一扫|分享|购买|交易|发送给|登录|复制|打开网页|打开网址|https?:\/\/|javascript:|[\\<>|*?]|\.(?:exe|bat|msi|vbs|js|com|scr|cmd|ps1|hta|lnk|html?|docm|xlsm)\b/i
+ const unsafe=/转发|删除|导出|撤回|付[款费]|收款|转账|支付|发票|收据|报价|开户|银行|客户信息|学员名单|参赛名单|报名表|身份证|个人简历|信息表|二维码|通讯录|下载中心|批量|链接|扫一扫|分享|购买|交易|发送给|登录|复制|打开网页|打开网址|小程序|确认操作|授权登录|加好友|进群|加入群|红包|优惠券|https?:\/\/|javascript:|[\\<>|*?]|\.(?:exe|bat|msi|vbs|js|com|scr|cmd|ps1|hta|lnk|html?|docm|xlsm)\b/i
  const extension=/\.(docx?|pdf|zip)$/i
  const sizeRe=/(?:\d{1,6}(?:\.\d{1,3})?)\s*(?:kb|mb|gb|kib|mib|gib|字节|兆|k|m|b)(?![a-z0-9])/ig
  const action=/^(?:下载|下载文件|下载附件|文件下载|附件下载|保存到本机|下载原文件|下载原件|立即下载|下载到本地|download)$/i
@@ -230,11 +230,20 @@ function compactCards(root,{day,expected,focus,select}){
    return u.href
   }catch{return null}
  }
+ // In some templates only a background, mask or SVG identifies the file.
+ // The image is never requested here. A generic icon needs the geometry of a
+ // document tile and a separate filename and size, in a verified incoming row.
+ const typeFrom=s=>{
+  const kind=s.toLowerCase().match(/(?:^|[^a-z]|file)(pdf|word|docx?|zip|msword|x-zip-compressed)(?=[^a-z]|$)/)?.[1]
+  return kind?(/doc|word/.test(kind)?'word':kind.includes('zip')?'zip':'pdf'):''
+ }
  const rows=[],cards=new Set()
  const textWalker=doc.createTreeWalker(root,NodeFilter.SHOW_TEXT)
  for(let tn=textWalker.nextNode();tn&&rows.length<20;tn=textWalker.nextNode()){
   const starting=tn.parentElement
-  if(!starting||starting===root||!sameDay(starting)||!tn.data.match(sizeRe)||starting.closest('script,style,'+forbidden+','+out))continue
+  if(!starting||starting===root||!sameDay(starting)||starting.closest('script,style,'+forbidden+','+out))continue
+  const raw=clean(tn.data)
+  if(!raw.match(sizeRe)&&!(/^\d{1,6}(?:\.\d{1,3})?$/.test(raw)&&clean(starting.parentElement?.textContent).match(sizeRe)))continue
   for(let n=starting,i=0;n&&n!==root&&i<5;n=n.parentElement,i++){
    if(!sameDay(n)||cards.has(n))break
    const r=n.getBoundingClientRect()
@@ -248,7 +257,7 @@ function compactCards(root,{day,expected,focus,select}){
    const info=[n,...n.querySelectorAll('*')]
    if(info.length>64||info.some(x=>x.matches('a[href]')&&link(x)===null))break
    const types=new Set(),names=new Set(),fragments=new Set()
-   let blocked=false,icon=false
+   let blocked=false,icon=false,tile=null,titleBox=null
    for(const x of info){
     const keys=['title','data-filename','data-file-name','aria-label','alt','download']
     const attrs=keys.map(k=>clean(x.getAttribute(k))).filter(Boolean)
@@ -257,18 +266,39 @@ function compactCards(root,{day,expected,focus,select}){
     for(const v of [...attrs,...own]){
      const s=v.replace(sizeRe,'').trim()
      if(!s||s.length>165||unsafe.test(s))continue
-     if(extension.test(s)&&!s.includes('...')&&!s.includes('/'))names.add(s)
+     if(extension.test(s)&&!s.includes('...')&&!s.includes('/')){
+      names.add(s)
+      if(own.includes(v))titleBox=x.getBoundingClientRect()
+     }
      else if(s.includes('...')){
       const a=s.split('...')[0].trim()
-      if(a.length>=3&&!/[\\/:]/.test(a))fragments.add(a)
+      if(a.length>=3&&!/[\\/:]/.test(a)){
+       fragments.add(a)
+       if(own.includes(v))titleBox=x.getBoundingClientRect()
+      }
      }
     }
     const meta=['class','data-type','data-file-type','data-ext','data-icon','type','alt','src','xlink:href'].map(k=>x.getAttribute(k)||'')
     if(x.localName==='use')meta.push(x.getAttribute('href')||'')
-    const proof=meta.join(' ').toLowerCase()
-    const kind=proof.match(/(?:^|[^a-z]|file)(pdf|word|docx?|zip|msword|x-zip-compressed)(?=[^a-z]|$)/)?.[1]
-    if(kind)types.add(/doc|word/.test(kind)?'word':kind.includes('zip')?'zip':'pdf')
+    const kind=typeFrom(meta.join(' '))
+    if(kind)types.add(kind)
     if(x!==n&&x.matches('img,svg,[class*="icon" i]'))icon=true
+    if(x===n||x.matches('a,button,[role=button],input')||!x.matches('img,svg,i,span,b,div,em'))continue
+    const q=x.getBoundingClientRect()
+    if(q.width<15||q.height<19||q.width>70||q.height>80||q.left<r.left-2||q.left>r.left+42)continue
+    const css=getComputedStyle(x)
+    if(css.visibility==='hidden'||css.display==='none'||Number(css.opacity)<.15)continue
+    const ownLabel=clean(x.textContent)
+    if(ownLabel&&!/^(?:pdf|zip|word|docx?)$/i.test(ownLabel))continue
+    const paint=[css,getComputedStyle(x,'::before'),getComputedStyle(x,'::after')].flatMap(st=>[st.backgroundImage,st.maskImage,st.content])
+    const painted=paint.some(v=>v&&/(?:url|gradient)\(/.test(v))
+    if(!painted&&!x.matches('img,svg')&&!ownLabel)continue
+    for(const v of [ownLabel,...paint]){
+     if(!v||v.length>850||/data:/i.test(v))continue
+     const k=typeFrom(v.split(/[?#]/)[0])
+     if(k)types.add(k)
+    }
+    icon=true;tile=q
    }
    if(blocked||names.size>1||types.size>1||fragments.size>1)break
    const name=[...names][0]||'',prefix=[...fragments][0]||''
@@ -280,13 +310,25 @@ function compactCards(root,{day,expected,focus,select}){
    const kind=type||[...types][0]||''
    if(!n.matches(card)&&!icon&&!types.size)continue
    if(!kind&&!icon)continue
+   const sizeBox=starting.getBoundingClientRect()
+   const caption=text.replace(sizeRe,'').replace(/\s+/g,'').replace(/^(pdf|docx?|word|zip)/i,'')
+   const onlyDocument=!!(name&&caption===name.replace(/\s+/g,'')||prefix&&caption===prefix.replace(/\s+/g,'')+'...')
+   const tileLayout=onlyDocument&&tile&&titleBox&&titleBox.width>0&&tile.right<=titleBox.left+6&&
+    titleBox.top<tile.bottom&&titleBox.bottom>=tile.top-10&&
+    sizeBox.top>=titleBox.bottom-5&&sizeBox.top<tile.bottom+16&&sizeBox.left>=tile.right-6&&
+    r.height>=36&&r.height<=112&&r.width>=122&&r.width<=400&&
+    !n.querySelector('a,button,input,textarea,select,[role]:not([role=img]):not([role=presentation]),[tabindex],[data-action],video,iframe,object,embed')&&
+    !n.closest('a,[data-href],[data-url],[role=link],[role=menuitem],[role=switch]')&&
+    !n.querySelector('[data-url],[data-href],[role=link]')&&
+    !!(n.closest(incoming)||r.right<=box.left+box.width*.54)&&
+    !!(kind||prefix.length>=5&&/通知|比赛|竞赛|方案|征文|关于|参赛|评选|大赛|活动|材料|附件|要求|文件/.test(prefix))
    const buttons=info.filter(x=>x!==n&&x.matches(controls)&&visible(x))
    const marked=x=>[x.getAttribute('aria-label'),x.title,x.getAttribute('data-action'),x.textContent].some(v=>action.test(clean(v)))||x.matches('a[download][href]')
    const hits=buttons.filter(marked)
    let target=null
    if(hits.length===1&&buttons.every(x=>x===hits[0]||hits[0].contains(x)))target=hits[0]
-   else if(!buttons.length&&kind&&(marked(n)||n.matches('[role=button],button')||typeof n.onclick==='function'||getComputedStyle(n).cursor==='pointer')&&
-     (n.matches(card)||types.size&&icon)&&!n.querySelector('a,button,[role=button],input,textarea,select'))target=n
+   else if(!buttons.length&&(marked(n)||n.matches('[role=button],button')||typeof n.onclick==='function'||getComputedStyle(n).cursor==='pointer')&&
+     (kind&&(n.matches(card)||types.size&&icon)||tileLayout)&&!n.querySelector('a,button,[role=button],input,textarea,select'))target=n
    if(target&&link(target)===null)target=null
    if(target&&!visible(target))target=null
    const id=n.closest('[data-message-id],[data-msg-id],[data-msgid]')
@@ -385,7 +427,15 @@ async function readCompact(b,chat,root,verify,files,warnings,checked){
   }catch(err){
    if(err.historyFailure)throw err
    if(d)await d.cancel().catch(()=>{})
-   warnings.push('文件卡片下载失败，或文件名、来源和内容格式未能核实，未上传该附件')
+   const reason=({
+    changed:'文件卡片在加载中发生变化',
+    missing:'点击后未收到浏览器下载，可能只打开了预览或文件已过期',
+    source:'下载来源不符或域名未授权，请核对芝麻的附件域名',
+    name:'下载文件名或后缀与聊天卡片不符',
+    format:'文件内容与格式不符、文件损坏或本次附件总量超过 36 MB',
+    limit:'单份附件超过 16 MB'
+   })[err.message]||'未能读取附件'
+   warnings.push('文件卡片下载失败，'+reason+'，未上传该附件')
   }finally{
    if(d)await d.delete().catch(()=>{})
    if(handle)await handle.dispose().catch(()=>{})

@@ -38,10 +38,21 @@ function verifyConfig(c){
  if(c.cloud&&(!c.feishuUrl||!c.appId||!c.appSecret||!c.folderToken))fail('飞书还差表格链接、文件夹链接或应用凭据，请在“连接飞书”中补齐')
  if(c.aiConsent&&(!c.model||!c.aiUrl))fail('请填写模型名称和地址，或取消在线分析以使用本机识别')
 }
-async function identify(soft=false){
+async function identify(soft=false,focused=false){
  if(!browser||!browser.ctx)return false
  const info=await browser.connect(soft)
- if(soft&&info.missing.length)return info
+ if(soft&&info.missing?.length){
+  if(focused){
+   // An open conversation requires a customer row. Its content and ownership
+   // are rechecked by readCurrent; the batch-only controls need not be ready.
+   if(!info.selectors?.rows||info.missing.includes('中间客户'))fail('没有找到客户行，请在芝麻的“按员工”页面点开一位客户')
+   browser.c={...config(),url:info.url,selectors:info.selectors}
+   browser.s=info.selectors
+   browser.live=true
+   log('已找到客户列表，正在从当前打开的对话查找消息')
+  }
+  return info
+ }
  persist({selectors:info.selectors,url:info.url})
  browser.c=config();browser.s=info.selectors
  browser.live=true
@@ -97,9 +108,19 @@ const gate=async()=>{while(run.paused&&!run.stop)await sleep(250);if(run.stop)fa
 async function close(){if(browser){await browser.close();browser=null}}
 function session(){if(!browser)browser=new Collector(config(),log,gate);return browser}
 const until=d=>new Date(d+'T'+cfg.time+':00+08:00').getTime()
+// Preserve old queued work. It may not take over the foreground window
+// after a single read, even if the read failed. A new scheduled occurrence
+// releases the window, as does explicitly running a batch or closing it.
+let focusedSince=0
+function holdBatch(){
+ if(!focusedSince||!browser?.p||browser.p.isClosed())return false
+ if(!cfg.auto)return true
+ const last=until(today())<=Date.now()?until(today()):until(offset(today(),-1))
+ return last<=focusedSince
+}
 function status(){
  const next=until(today())>Date.now()?today():offset(today(),1)
- return {run,logs,preview,open:!!browser?.p&&!browser.p.isClosed(),today:today(),cloud:cfg.cloud,reports:db.get('reports',[]).slice(0,40),auto:cfg.auto,time:cfg.time,next:cfg.auto?next+' '+cfg.time:'定时未开启',yesterday:offset(today(),-1),pending:db.get('queue',[]),busy:lock}
+ return {run,logs,preview,holdBatch:holdBatch(),open:!!browser?.p&&!browser.p.isClosed(),today:today(),cloud:cfg.cloud,reports:db.get('reports',[]).slice(0,40),auto:cfg.auto,time:cfg.time,next:cfg.auto?next+' '+cfg.time:'定时未开启',yesterday:offset(today(),-1),pending:db.get('queue',[]),busy:lock}
 }
 async function retry(fn,label){
  for(let i=0;;i++){
@@ -128,7 +149,11 @@ function showRequirements(verified){
 async function execute(date,kind,manual=true){
  const selected=kind==='selected'
  const trial=kind==='preview',quick=kind==='switchCheck',dry=quick||kind==='scan'||kind==='preview',small=dry||selected||kind==='single'
- run={active:true,paused:false,stop:false,date,startedDay:today(),phase:quick?'试翻中':dry?'试读中':'正在查看会话',...emptyStats()}
+ const focused=selected||trial
+ const mode=selected?'仅当前客户':trial?'试读当前客户':quick?'试翻 3 位':small?'首位客户':manual?'全部客户':'定时收集全部客户'
+ if(focused)focusedSince=Date.now()
+ logs=[]
+ run={active:true,paused:false,stop:false,date,mode,startedDay:today(),phase:quick?'试翻中':dry?'试读中':'正在查看会话',...emptyStats()}
  preview=null
  const c=config(),f=c.cloud?new Feishu(c,log):new LocalBook(c,db)
  run.quick=quick;run.trial=trial;run.selected=selected
@@ -147,16 +172,23 @@ async function execute(date,kind,manual=true){
  const result=c.cloud?'飞书':'本机'
  let outcome='未完成',ok=false,initialized=false
  try{
+   log(mode+' · '+date)
+   if(focused){
+    run.tried=1
+    const info=await identify(true,true)
+    await gate()
+    if(!info)fail('请先打开芝麻并点开一位客户')
+    c.url=info.url
+   }
    if(!dry)verifyConfig(c)
-   log('只核对 '+date+' 的消息和附件 · '+(trial?'试读当前客户，不上传':dry?'只翻看，不下载或上传':result))
+   log('只收集 '+date+' 客户发来的消息和附件，跳过员工发送的内容 · '+(trial?'试读当前客户，不上传':dry?'只翻看，不下载或上传':result))
    if(!manual&&browser?.afterTrial)await close()
    const b=session(),unique=new Set()
    b.afterTrial=false
-   b.scope={date,today:run.startedDay}
+   b.scope={date,today:run.startedDay,customerOnly:true}
    b.showWindow=manual
    if(manual&&b.p&&!b.p.isClosed())await b.p.bringToFront().catch(()=>{})
    b.onStaff=(name,n)=>{run.employee=name;run.staff=n}
-   if(selected||trial)run.tried=1
    if(selected)log('只处理当前打开的客户，不切换员工和客户')
    for await(let rec of (trial||selected?b.trial():b.scan(date,quick?3:small?1:0,quick))){
     await gate()
@@ -172,7 +204,7 @@ async function execute(date,kind,manual=true){
     if(quick){run.seen++;run.finished++;note(customerLabel,readTime||'请核对详细记录');continue}
     if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified227|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified228|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
@@ -207,14 +239,14 @@ async function execute(date,kind,manual=true){
     if(!rec.files.length){
       const problems=rec.warnings.filter(x=>!/未找到客户ID/.test(x))
       if(problems.length){run.pendingFiles++;summary(problems.join('、'));issue(customerLabel+'，'+problems.join('、')+'。未上传');run.failed++}
-      else{run.noFile++;run.finished++;summary('可见记录中未找到可读附件');log(customerLabel+' · 可见记录中未找到可读附件，跳过')}
+      else{run.noFile++;run.finished++;summary('未找到客户发来的可读附件');log(customerLabel+' · 未找到客户发来的可读附件，跳过')}
       continue
     }
     if(!small&&engine.get(doneKey,false)){run.skipped++;run.finished++;summary('已处理过相同材料，未重复上传');log('该客户的本次材料此前已处理，跳过重复上传');continue}
     try{
      run.phase='核对比赛文件'
      log(customerLabel+'，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v227|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     const cacheKey='ai|v228|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
      let answer=engine.get(cacheKey,null)
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
@@ -288,7 +320,7 @@ async function execute(date,kind,manual=true){
    if(!dry)saveReport(outcome)
    if(quick)log('本次只翻看聊天和核对时间，收集需点蓝色开始按钮')
    else if(trial)log('试读结束。正式收集时请选好日期并点蓝色按钮')
-   else notify(date+' '+outcome+'，查看 '+run.seen+' 位客户，新增 '+run.added+' 场，跳过 '+(run.noFile+run.skipped)+' 条')
+   else notify(mode+' · '+date+' '+outcome+'，查看 '+run.seen+' 位客户，新增 '+run.added+' 场，跳过 '+(run.noFile+run.skipped)+' 条')
  }
  return ok
 }
@@ -301,7 +333,7 @@ function addDates(dates){
 function tick(){
  if(test||shuttingDown||lock||current||run.active)return
  if(browser?.p?.isClosed()&&!browser?.ctx?.pages().length)browser=null
- if(browser&&!browser.live)return
+ if(browser&&!browser.live||holdBatch())return
  try{
  if(cfg.auto){
    const d=today(),start=db.get('start',offset(d,-1))
@@ -313,6 +345,7 @@ function tick(){
  const list=db.get('queue',[])
  const task=list.find(q=>q.after<=Date.now()&&q.attempt<=cfg.retries&&(q.manual||cfg.auto))
  if(!task)return
+ focusedSince=0
  current=execute(task.date,'all',!!task.manual).then(ok=>{
     const q=db.get('queue',[]).filter(t=>t.date!==task.date)
     if(!ok&&!run.stop){
@@ -387,8 +420,10 @@ async function command(p){
     case 'switchCheck':case 'scan':case 'preview':case 'selected':case 'single':
       if((op==='preview'||op==='selected')&&!browser?.ctx)fail('请先打开芝麻并点开一位客户')
       if(op==='selected'&&(!isDate(p.from)||p.from>today()))fail('请先选择当前客户的聊天日期')
-      if(browser?.ctx)await identify()
-      if(!cfg.url)fail('请先打开芝麻并登录')
+      if(op!=='preview'&&op!=='selected'){
+       if(browser?.ctx)await identify()
+       if(!cfg.url)fail('请先打开芝麻并登录')
+      }
       current=execute(isDate(p.from)&&p.from<=today()?p.from:today(),op).finally(()=>current=null)
       return op==='selected'?'正在收集并分析当前客户。请等待结束后再切换客户':op==='preview'?'正在试读当前客户，期间请勿操作芝麻。这次不会上传':op==='switchCheck'?'正在试翻前 3 位，不下载、不上传':'已开始单客任务'
     case 'refresh':{
@@ -401,7 +436,7 @@ async function command(p){
       let dates=[]
       if(op==='retry'){
         dates=db.get('queue',[]).map(o=>o.date)
-        if(!dates.length)dates=[...new Set(db.get('reports',[]).filter(r=>r.failed>0&&!db.get(scheduledKey(r.date),false)).map(r=>r.date))].slice(0,31)
+        if(!dates.length)dates=[...new Set(db.get('reports',[]).filter(r=>!r.selected&&!r.trial&&!r.quick&&r.failed>0&&!db.get(scheduledKey(r.date),false)).map(r=>r.date))].slice(0,31)
         if(!dates.length)fail('没有待重试的任务')
       }else{
         let a=p.from||today(),b=p.to||a
@@ -409,6 +444,7 @@ async function command(p){
         for(let d=a;d<=b;d=offset(d,1))dates.push(d)
       }
       db.set('queue',[...dates.map(date=>({date,attempt:0,after:0,manual:true})),...db.get('queue',[]).filter(t=>!dates.includes(t.date))])
+      focusedSince=0
       setTimeout(tick,30);return '已排入 '+dates.length+' 天的任务'
     }
     case 'needs':return sql.prepare("SELECT v FROM kv WHERE k LIKE ? ORDER BY ts DESC LIMIT 200").all(new Engine(config(),db,null,log).scope+'request|%').map(r=>JSON.parse(r.v))

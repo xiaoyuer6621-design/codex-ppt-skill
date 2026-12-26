@@ -223,13 +223,21 @@ function inspect(root, opt = {}) {
 }
 async function detect(page){
  if(!page||page.isClosed())throw Error('请打开专用客服页面')
- const frames=[page.mainFrame(),...page.mainFrame().childFrames()]
+ const frames=page.frames?.()||[page.mainFrame(),...page.mainFrame().childFrames()]
  const attempts=await Promise.all(frames.map(async frame=>{
   try{
    let selector=''
    if(frame!==frames[0]){
-    const element=await frame.frameElement()
-    try{selector=await element.evaluate(inspect,{frame:true})}finally{await element.dispose()}
+    const chain=[]
+    for(let f=frame;f&&f!==frames[0];f=f.parentFrame()){
+     if(chain.length>=5)return null
+     const element=await f.frameElement()
+     let part=''
+     try{part=await element.evaluate(inspect,{frame:true})}finally{await element.dispose()}
+     if(!part)return null
+     chain.unshift(part)
+    }
+    selector=chain.join(' >>>FRAME>>> ')
     if(!selector)return null
    }
    const result=await frame.evaluate(inspect)
@@ -245,8 +253,9 @@ async function detect(page){
 detect.pick=async(page,key,frame)=>{
  if(!page||page.isClosed())throw Error('请先打开客服页面')
  await page.bringToFront()
- const area=frame?page.frameLocator(frame):page
+ const area=detect.root(page,frame)
  return area.locator('body').evaluate(inspect,{pick:key})
 }
+detect.root=(page,frame)=>!frame?page:frame.split(' >>>FRAME>>> ').reduce((root,part)=>root.frameLocator(part),page)
 detect.panel=async root=>(await root.locator('body').evaluate(inspect,{panel:true},{timeout:1600})).chat
 module.exports=detect

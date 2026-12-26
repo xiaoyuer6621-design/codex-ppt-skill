@@ -57,7 +57,7 @@ function sweep(row,inside=false){
   if(!page&&(n===doc.body||n===doc.documentElement))continue
   if(!inside&&(row.contains(n)||n.contains(row)))continue
   if(!live(n)||n.matches('input,textarea,button,a,img,svg,canvas,video,form,[contenteditable=true],nav,[role=menu],[role=toolbar],.file-card,.attachment,.bubble'))continue
-  if(n.querySelector('input[type=password],[contenteditable=true],textarea')&&!page)continue
+  if(!page&&[...n.querySelectorAll('input[type=password],[contenteditable=true],textarea')].some(x=>live(x)&&rect(x).width>55&&rect(x).height>12))continue
   const q=rect(n)
   const x=page?0:q.left,y=page?0:q.top
   const w=page?W:Math.min(W,q.right)-Math.max(0,x),h=page?H:Math.min(H,q.bottom)-Math.max(0,y)
@@ -76,7 +76,7 @@ function sweep(row,inside=false){
   const realRows=n.querySelectorAll('[data-message-id],[data-msg-id],.msg-item,.message-item,.incoming,.outgoing,.chat-item,.message-left,.message-right,[data-message-time],[data-msg-time]').length
   const frames=n.querySelectorAll('iframe').length
   const graphics=n.querySelector('canvas,time[datetime],[data-send-time],[class*="time" i],.file-card,img[data-original]')
-  if(!times&&(!realRows&&!graphics||frames>=2))continue
+  if(!times&&(!realRows&&!graphics||frames>=2)&&!(toolbar&&overflow&&w>room*.62&&h>(H-start)*.4&&travel>5))continue
   if(!times&&!movable&&realRows<2)continue
   const score=(times?46+Math.min(9,times):0)+Math.min(7,realRows)+
     (movable?16:0)+(travel>8&&movable?18:0)+(overflow?7:0)+

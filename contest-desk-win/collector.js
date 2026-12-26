@@ -24,7 +24,7 @@ module.exports=class Collector{
   }
   await this.p.goto(u.href,{waitUntil:'domcontentloaded',timeout:45000})
  }
- root(){return this.s.frame?this.p.frameLocator(this.s.frame):this.p}
+ root(){return detect.root(this.p,this.s.frame)}
  loc(k){return this.root().locator(this.s[k]||({yesterday:'text="昨天"',customers:'text="客户"'})[k])}
  async connect(soft=false){
   if(!this.ctx)fail('请先打开芝麻，登录后进入会话记录')
@@ -45,7 +45,9 @@ module.exports=class Collector{
   if(u.username||u.password)fail('登录网址中不应包含凭据')
   for(const k of [...u.searchParams.keys()])if(/code|token|ticket|password|secret|state|auth|session/i.test(k))u.searchParams.delete(k)
   if(/code=|token=|ticket=|session=/i.test(u.hash))u.hash=''
-  const prev=this.c.url&&new URL(this.c.url).origin===u.origin?this.s:{}
+  let prev=this.c.url&&new URL(this.c.url).origin===u.origin?{...this.s}:{}
+  // A SPA can move the viewer out of an iframe on a later login.
+  if(found.customers&&found.rows&&(prev.frame||'')!==(found.frame||''))prev={}
   // A time calibration from a previous release can point at the toolbar.
   if(prev.time_pin){
    delete prev.time_pin
@@ -68,6 +70,10 @@ module.exports=class Collector{
   if(selectors.rows&&this.c.simple){
    const wide=await require('./viewport.js').messageViewport(this,this.loc('rows').first()).catch(()=>null)
    if(wide){selectors.chat=wide.selector;delete selectors.pin_chat}
+   else if(this.scope?.date){
+    const lane=await require('./rolling.js').route(this,this.loc('rows').first()).catch(()=>null)
+    if(lane?.panel){selectors.chat=lane.selector;delete selectors.pin_chat}
+   }
   }
   const missing=[]
   const labels={staff:'左边员工',customers:'中间客户标签',rows:'中间客户',chat:'右边聊天记录'}
@@ -287,10 +293,13 @@ module.exports=class Collector{
  }
  async read(chat,refresh,onlyScroll=false){
   const scope=this.scope
-  const dayStats={date:scope?.date||'',first:'',last:'',screens:0,unknown:0,matched:false}
+  const dayStats={date:scope?.date||'',first:'',last:'',screens:0,unknown:0,matched:false,customer:false,staff:false,unsure:false}
   const remember=day=>{
     if(!day)return
     if(day.count)dayStats.matched=true
+    if(day.customerCount)dayStats.customer=true
+    if(day.staffCount)dayStats.staff=true
+    if(day.unsureCount)dayStats.unsure=true
     const a=day.firstTime,z=day.lastTime
     if(a&&(!dayStats.first||a<dayStats.first))dayStats.first=a
     if(z&&(!dayStats.last||z>dayStats.last))dayStats.last=z
@@ -319,7 +328,7 @@ module.exports=class Collector{
       if(!el.download&&!/\.(docx?|xlsx?|pptx?|pdf|txt|png|jpe?g|webp|bmp|gif|zip|rtf)(?:[?#\s]|$)|下载|附件/i.test(name+' '+u.pathname))continue
       links.push([u.href,name])
     }
-    if(day)return {lines:day.lines,fromCustomer:day.fromCustomer,links,day:{count:day.count,firstTime:day.firstTime,lastTime:day.lastTime,undated:day.undated}}
+    if(day)return {lines:day.lines,fromCustomer:day.fromCustomer,links,day:{count:day.count,firstTime:day.firstTime,lastTime:day.lastTime,undated:day.undated,customerCount:day.customerCount,staffCount:day.staffCount,unsureCount:day.unsureCount}}
     // Exclude inert and hidden panels from both the conversation and attachments.
     const rows=[...e.querySelectorAll('[data-message-id],[data-msg-id],[data-msgid],.msg-item,.message-item,.chat-item')].filter(n=>visible(n))
     let text=e.innerText,customer=''
@@ -346,7 +355,7 @@ module.exports=class Collector{
    }
    const a=await snap()
    remember(a.day)
-   if(scope&&!a.day?.count)return
+   if(scope&&(!a.day?.count||scope.customerOnly&&!a.day.customerCount))return
    if(state.reverse){a.lines.reverse();a.fromCustomer.reverse()}
    const lines=a.lines.join('\n'),requests=a.fromCustomer.join('\n')
    if(lines&&lines!==previousLines){chunks.push(a.lines);previousLines=lines}
@@ -399,6 +408,12 @@ module.exports=class Collector{
     e.historyFailure=true;throw e
    }
    dayStats.summary=scope.date+' · 核对 '+dayStats.screens+' 屏'+(dayStats.first?' · '+dayStats.first+(dayStats.last&&dayStats.last!==dayStats.first?' 至 '+dayStats.last:''):'')+(dayStats.unknown?' · 时间不明的消息已排除':'')
+   if(scope.customerOnly){
+    if(dayStats.customer)dayStats.summary+=' · 已确认左侧客户消息'
+    if(dayStats.staff)dayStats.summary+=' · 已排除员工消息'
+    if(dayStats.unsure)warnings.push('部分消息无法核实发送方，已排除，待核实')
+    if(!dayStats.customer&&!dayStats.unsure&&dayStats.staff)dayStats.summary+=' · 当天仅见员工消息'
+   }
    say(dayStats.summary)
    if(dayStats.unknown)warnings.push('部分消息时间无法确认，已排除，待核实')
    if(onlyScroll)return {text:'',files:[],warnings,dayStats}
@@ -470,7 +485,7 @@ module.exports=class Collector{
     files.push({name:'附件'+(files.length+1)+'.'+ext,buffer})
    }catch{if(!await visibleImage()){if(img)unresolved.add(key);else warnings.push('附件下载失败、跨域受限、格式不支持或超过16MB')}}
   }
-  if(!text&&!files.length)warnings.push('聊天内容为空，请检查授权和聊天选择器')
+  if(!text&&!files.length&&!(scope?.customerOnly&&!dayStats.customer&&(dayStats.staff||dayStats.unsure)))warnings.push('聊天内容为空，请检查授权和聊天选择器')
   const imageStats={found:pictureRows.size,opened:bigPics.size,obtained:0,near:0,cue}
   for(const row of pictureRows.values()){
    if(row.ok)imageStats.obtained++

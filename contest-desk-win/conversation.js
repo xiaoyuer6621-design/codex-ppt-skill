@@ -1,5 +1,6 @@
 'use strict'
 // Use only the visible conversation page. Never infer ownership from a changed highlight alone.
+const rolling=require('./rolling.js')
 const {messageViewport,parentPane}=require('./viewport.js')
 const {rightSide,describeRow}=require('./panel.js')
 const {inspectDay}=require('./day.js')
@@ -187,8 +188,17 @@ async function currentChat(b,target){
  let fresh=''
  if(b.c.simple){
   if(b.scope?.date){
+   const measured=rolling.tracked(b)
+   if(measured){
+    const lane=await rolling.route(b,target).catch(()=>null)
+    if(lane?.panel)return lane.panel
+   }
    const actual=await messageViewport(b,target).catch(()=>null)
    if(actual)return actual.panel
+   if(!measured){
+    const lane=await rolling.route(b,target).catch(()=>null)
+    if(lane?.panel)return lane.panel
+   }
   }
   if(b.scope?.date)fresh=await target.evaluate(rightSide,{key,preferTimed:true,timePin:false}).catch(()=>'')
   if(!fresh)fresh=await target.evaluate(rightSide,{key,pin:!!b.s.pin_chat}).catch(()=>{b.panelIssue='定位右侧消息区时页面已刷新';return ''})
@@ -268,6 +278,7 @@ function proven(s,before,prior,context){
 }
 async function switchAndRead(b,row,id,ctx){
  let why='未确认聊天切换';b.panelIssue=''
+ rolling.reset(b)
  const handles=[]
  try{
   await b.gate()
@@ -292,7 +303,7 @@ async function switchAndRead(b,row,id,ctx){
   const before=await snapshot(start,target,null,b)
   const old=start&&await start.evaluateHandle(remember,undefined,ttl).catch(()=>null)
   if(old)handles.push(old)
-  let panel=start,last=null,confirmed=null
+  let panel=start,last=null,confirmed=null,probed=false
   for(let attempt=0;attempt<2&&!confirmed;attempt++){
    await b.gate()
    if(!await verify())return {error:'客户列表顺序已变化'}
@@ -313,6 +324,16 @@ async function switchAndRead(b,row,id,ctx){
     if(!panel||poll>0&&(poll===1||poll%3===0))panel=await currentChat(b,target)
     if(!await verify())return {error:'客户行已变化，未读取'}
     last=await snapshot(panel,target,old,b)
+    // Never treat wheel-induced movement alone as proof of a customer switch.
+    if(!probed&&b.scope?.date&&(!last||!last.busy&&!last.ready)&&Date.now()-startAt>950){
+     probed=true
+     await rolling.measure(b,target).catch(()=>{})
+     await b.gate()
+     panel=await currentChat(b,target)
+     if(!await verify())return {error:'试滚时客户已更换，已排除本次内容'}
+     prevSig=null;stable=0
+     continue
+    }
     if(!last||last.busy||!last.ready)end=Math.min(startAt+18000,Math.max(end,Date.now()+1800))
     if(b.scope&&last?.identified&&!last.conflict&&last.ready&&!proven(last,before,ctx.last,ctx)&&
        (last.sig===before?.sig||last.sig===ctx.last?.sig||last.sig===ctx.last?.initial)){
@@ -342,6 +363,7 @@ async function switchAndRead(b,row,id,ctx){
   }
   if(!confirmed){
    const check=last?.identified&&!last.conflict&&await describeChat(panel,b.scope)
+   if(b.positionInfo)b.log('页面位置核对 · '+b.positionInfo)
    return {error:why+(check?'。'+check.info+'，为避免串单未读附件':'')}
   }
   if(confirmed.uncertain)b.log((b.label||'当前客户')+' · 已用聊天标题和正文复核客户')
@@ -386,6 +408,8 @@ async function switchAndRead(b,row,id,ctx){
 // date filter, cloud write, or guess based on a previous selection.
 async function readCurrent(b){
  const rows=b.loc('rows')
+ rolling.reset(b)
+ let motion=false,origin=null
  const start=Date.now()
  let why='未找到当前行，请在中间点开一位有消息的客户'
  for(;;){
@@ -400,6 +424,13 @@ async function readCurrent(b){
    const matches=[]
    const first=candidates[0]
    if(first){
+    if(!motion&&b.scope?.date){
+     motion=true
+     const row=rows.nth(first.i)
+     if(first.active)origin=await row.evaluate(rowIdentity,b.s).catch(()=>null)
+     await rolling.measure(b,row).catch(()=>{})
+     await b.gate()
+    }
     const panel=await currentChat(b,rows.nth(first.i))
     for(const o of candidates){
      const row=rows.nth(o.i)
@@ -415,6 +446,7 @@ async function readCurrent(b){
     const row=rows.nth(matches[0])
     const [id,strong,slot,skip]=await row.evaluate(rowIdentity,b.s)
     if(!id||skip)throw Error('当前选中的不是可用客户')
+    if(origin?.[0]&&(origin[0]!==id||!strong&&origin[2]!==slot))throw Error('上翻期间选中的客户发生变化，请保持同一会话打开')
     const check=async()=>{
      await b.gate()
      const pair=await row.evaluate(rowIdentity,b.s,{timeout:1200}).catch(()=>null)
@@ -426,13 +458,16 @@ async function readCurrent(b){
     await pause(650)
     const chat=await check()
     if(chat){
-     const rec=await b.read(chat,check)
+     const rec=await b.read(chat,check).catch(e=>{if(b.positionInfo)b.log('页面位置核对 · '+b.positionInfo);throw e})
      if(!await check())throw Error('试读期间客户已变化，已丢弃本次内容')
      return {id,position:1,...rec}
     }
    }else if(matches.length>1)why='多位客户同名，无法核实当前聊天'
   }
-  if(Date.now()-start>11000)throw Error(why)
+  if(Date.now()-start>13000){
+   if(b.positionInfo)b.log('页面位置核对 · '+b.positionInfo)
+   throw Error(why+(b.positionInfo?'。'+b.positionInfo:''))
+  }
   await pause(380)
  }
 }

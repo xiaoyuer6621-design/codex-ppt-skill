@@ -14,7 +14,7 @@ function inspectHistory(e,move){
  // bounding box translates frame-relative offsets to main-page coordinates.
  if(move==='point'){
   const r=e.getBoundingClientRect()
-  for(const [a,b] of [[.51,.36],[.32,.43],[.71,.55],[.48,.67]]){
+  for(const [a,b] of [[.936,.51],[.85,.43],[.65,.5],[.51,.36],[.32,.43],[.71,.55],[.48,.67]]){
    const x=Math.max(0,-r.left)+(Math.min(innerWidth,r.right)-Math.max(0,r.left))*a
    const y=Math.max(0,-r.top)+(Math.min(innerHeight,r.bottom)-Math.max(0,r.top))*b
    const hit=e.ownerDocument.elementFromPoint(x+r.left,y+r.top)
@@ -81,7 +81,7 @@ async function walk(b,initial,refresh,capture){
  }
 }
 async function walkScreens(b,initial,refresh,capture,lease){
- const scope=b.scope?.date?{date:b.scope.date,today:b.scope.today}:null
+ const scope=b.scope?.date?{date:b.scope.date,today:b.scope.today,customerOnly:!!b.scope.customerOnly}:null
  const inspectDay=scope?require('./day.js').inspectDay:null
  let chat=initial,historyPages=0,steps=0,upComplete=false
  // A manually marked panel can wrap the real list. Even when the shell

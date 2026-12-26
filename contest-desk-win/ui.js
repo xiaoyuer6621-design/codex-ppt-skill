@@ -43,7 +43,7 @@ function select(which){
  $('dates').hidden=choice!=='custom'
  if(which!=='custom')$('from').value=$('to').value=state[which]
  const a=$('from').value,b=$('to').value
- $('selectedDate').textContent=(a===b?a:a+' 至 '+b)+'　·　只看所选日期的消息和附件，时间按北京时间计算'
+ $('selectedDate').textContent=(a===b?a:a+' 至 '+b)+'　·　只看所选日期客户发来的消息和附件，按北京时间计算'
 }
 function draw(v){
  const changed=v.today!==state.today
@@ -53,11 +53,11 @@ function draw(v){
  $('scheduleText').textContent=v.auto?'每日 '+v.time:'每日定时'
  $('destination').textContent=v.cloud?'已连接飞书 · 找到一份，上传一份':'仅存本机 · 连接飞书后才能上传'
  $('setupCloud').textContent=v.cloud?'飞书设置':'连接飞书'
- $('state').textContent=r.paused?'已暂停':r.phase
+ $('state').textContent=(r.mode?r.mode+' · ':'')+(r.paused?'已暂停':r.phase)
  $('seen').textContent=r.seen;$('added').textContent=r.added;$('nothing').textContent=r.noFile
  $('same').textContent=r.duplicate+r.skipped
  $('materialInfo').hidden=!!r.quick||!r.date
- $('materialInfo').textContent=(r.employee||'正在识别员工')+'　·　已尝试 '+(r.tried||0)+' 位客户　·　发现图片 '+(r.pictures||0)+' 处　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.trial?'试读，未上传':r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　聊天未核实 '+r.unconfirmed+' 位':'')
+ $('materialInfo').textContent=(r.employee||(r.active?'正在识别员工':'未确认员工'))+'　·　'+(r.selected||r.trial?'只看当前对话，不切换客户':'已尝试 '+(r.tried||0)+' 位客户')+'　·　发现图片 '+(r.pictures||0)+' 处　·　取得附件 '+(r.materials||0)+' 份　·　核实比赛材料 '+(r.accepted||0)+' 份　·　'+(r.trial?'试读，未上传':r.destination==='飞书'?'飞书接收 '+(r.uploaded||0)+' 份':'仅存本机')+(r.pendingFiles?'　·　材料待核实 '+r.pendingFiles+' 位':'')+(r.unconfirmed?'　·　聊天未核实 '+r.unconfirmed+' 位':'')
  $('customerStatus').hidden=r.trial||!r.progress?.length
  $('customerStatus').textContent=(r.progress||[]).join('\n')
  for(const el of document.querySelectorAll('[data-date],#from,#to'))el.disabled=r.active
@@ -75,10 +75,11 @@ function draw(v){
  $('open').textContent=v.open&&!r.active?'回到芝麻':'打开芝麻'
  $('start').textContent=v.cloud?'收集全部客户并上传':'收集全部客户到本机'
  $('info').textContent=r.trial?(r.active?v.logs.at(-1)||'正在试读':'') :r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，材料待核实 '+(r.pendingFiles||0)+' 位，未完成 '+r.failed+' 条'):(v.open?'在芝麻点开一个客户，再点“收集当前客户”。':'首次使用请先点“打开芝麻”。')
- $('retry').hidden=r.active||r.quick||r.trial||!(r.failed||v.pending.length)
+ if(!r.active&&v.holdBatch&&v.pending.length)$('info').textContent+='　·　另有 '+v.pending.length+' 天批量任务暂缓，点“收集全部客户”可开始批量处理。'
+ $('retry').hidden=r.active||r.quick||r.trial||r.selected||!(r.failed||v.pending.length)
  $('fix').hidden=r.active||!r.failed
  $('logs').textContent=v.logs.slice().reverse().join('\n')
- $('history').textContent=v.reports.slice(0,14).map(x=>x.stamp+'　咨询日 '+x.date+'　'+x.phase+'　已读 '+x.seen+'　新增 '+x.added+'　失败 '+x.failed).join('\n')||'暂无历史记录'
+ $('history').textContent=v.reports.slice(0,14).map(x=>x.stamp+'　'+(x.mode||(x.selected?'仅当前客户':'历史任务'))+'　聊天日 '+x.date+'　'+x.phase+'　已读 '+x.seen+'　新增 '+x.added+'　失败 '+x.failed).join('\n')||'暂无历史记录'
  if(r.failed&&!r.active){
   $('error').hidden=false
   $('error').textContent=r.lastError||'部分记录没有读全，请查看详细记录。'
