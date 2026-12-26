@@ -88,6 +88,13 @@ async function readDigits(raw,strip){
 }
 // Serialized into the same frame as the confirmed message list.
 function probeHeaders(root){
+ // Playwright serializes this function. Every enclosing host must be unobstructed.
+ function hitAt(n,x,y){
+  const tree=n.getRootNode()
+  if(tree===n.ownerDocument)return tree.elementFromPoint(x,y)
+  if(tree.mode!=='open'||!tree.host||!tree.elementFromPoint||hitAt(tree.host,x,y)!==tree.host)return null
+  return tree.elementFromPoint(x,y)
+ }
  const doc=root.ownerDocument,win=doc.defaultView,area=root.getBoundingClientRect(),slots=[]
  const ignore='button,nav,footer,form,input,a,textarea,[contenteditable=true],[hidden],[inert],[aria-hidden=true],[role=dialog],.bubble,.msg-text,.chat-text,.message-text,.file-card,.attachment,blockquote,.quote,[class*="quote" i],[class*="bubble" i],[class*="avatar" i],[class*="emoji" i],[data-filename],[data-file-name],.forward-message'
  const typed='[data-message-id],[data-msg-id],[data-msgid],[data-message-time],.msg-item,.message-item,.chat-item,.message-row,.msg-row,article,[role=listitem],.incoming,.outgoing,.received,.message-left,.message-right'
@@ -116,7 +123,7 @@ function probeHeaders(root){
   if(!row||row===root||!root.contains(row)||row===n||seen.has(row))continue
   const r=row.getBoundingClientRect()
   if(q.top-r.top>46||q.top<r.top-2||r.bottom<q.bottom+4||row.querySelectorAll(typed).length>1)continue
-  const front=doc.elementFromPoint(q.left+q.width*.5,q.top+q.height*.5)
+  const front=hitAt(n,q.left+q.width*.5,q.top+q.height*.5)
   if(!front||!n.contains(front)&&!(front.contains(n)&&row.contains(front)))continue
   if(!(header&&row.contains(header))&&!/time|stamp|date/i.test(String(n.className||''))&&
      !n.matches('time')&&!(n.parentElement!==row&&n.parentElement.getBoundingClientRect().height<45&&n.parentElement.childElementCount>=2))continue

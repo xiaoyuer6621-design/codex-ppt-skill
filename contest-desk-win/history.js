@@ -17,7 +17,12 @@ function inspectHistory(e,move){
   for(const [a,b] of [[.936,.51],[.85,.43],[.65,.5],[.51,.36],[.32,.43],[.71,.55],[.48,.67]]){
    const x=Math.max(0,-r.left)+(Math.min(innerWidth,r.right)-Math.max(0,r.left))*a
    const y=Math.max(0,-r.top)+(Math.min(innerHeight,r.bottom)-Math.max(0,r.top))*b
-   const hit=e.ownerDocument.elementFromPoint(x+r.left,y+r.top)
+   let hit=e.ownerDocument.elementFromPoint(x+r.left,y+r.top)
+   for(let j=0;hit?.shadowRoot&&j<10;j++){
+    const inner=hit.shadowRoot.elementFromPoint(x+r.left,y+r.top)
+    if(!inner||inner===hit)break
+    hit=inner
+   }
    if(hit&&e.contains(hit)&&!hit.closest('a,input,textarea,button,video,iframe,select,[role=button],[contenteditable=true]'))return {x,y}
   }
   return null
@@ -222,6 +227,11 @@ async function walkScreens(b,initial,refresh,capture,lease){
   }
  }
  const wheel=async delta=>{
+  if(b.survey||b.geometry?.缩放&&b.geometry.缩放!==100){
+   const sent=await require('./surface.js').wheel(b,chat,delta).catch(()=>false)
+   if(sent)await pause(175)
+   return sent
+  }
   if(!b.p?.mouse||typeof chat.boundingBox!=='function')return false
   const box=await chat.boundingBox({timeout:900}).catch(()=>null)
   const point=box&&await inspect('point')
@@ -289,7 +299,10 @@ async function walkScreens(b,initial,refresh,capture,lease){
   const pixels=Math.round(sign*(next.top-before.top))
   if(next.max===before.max&&pixels>0){
    const counter=rising?++up:++down
-   if(rising)upPixels+=pixels
+   if(rising){
+    upPixels+=pixels
+    if(b.geometry)b.geometry.滚动距离=(b.geometry.滚动距离||0)+pixels
+   }
    log((rising?'右侧上翻':'向下核对')+'第 '+counter+' 次，移动 '+pixels+' 像素'+when(next.day))
   }else if(next.sig!==before.sig){
    log('聊天列表已更新，重新核对位置'+when(next.day))

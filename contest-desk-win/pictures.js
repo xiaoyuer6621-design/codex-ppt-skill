@@ -3,6 +3,13 @@ const {withDay}=require('./day-guard.js')
 // Isolate graphics in the confirmed conversation. No full-screen or full-chat capture.
 // The browser runs this function for inventory and again on the same element at read time.
 async function inspectPictures(chat,request){
+ // Playwright serializes this function. Every enclosing host must be unobstructed.
+ function hitAt(n,x,y){
+  const tree=n.getRootNode()
+  if(tree===n.ownerDocument)return tree.elementFromPoint(x,y)
+  if(tree.mode!=='open'||!tree.host||!tree.elementFromPoint||hitAt(tree.host,x,y)!==tree.host)return null
+  return tree.elementFromPoint(x,y)
+ }
  const day=request?.day
  if(day&&day.root!==chat)throw Error('会话已隐藏，无法确定图片时间')
  const owned=day?new Set(day.nodes):null
@@ -82,7 +89,7 @@ async function inspectPictures(chat,request){
   const okForScreen=()=>{
    if(r.left<0||r.right>win.innerWidth||r.top<top||r.bottom>limit||r.width*r.height>4800000||r.left<bounds.left||r.right>bounds.right)return false
    if(kind==='bg'&&(n.childElementCount||n.innerText?.trim()||['::after','::before'].some(p=>!['none','normal','""'].includes(getComputedStyle(n,p).content))))return false
-   for(const x of [.04,.5,.96])for(const y of [.04,.5,.96])if(d.elementFromPoint(r.left+x*r.width,r.top+y*r.height)!==n)return false
+   for(const x of [.04,.5,.96])for(const y of [.04,.5,.96])if(hitAt(n,r.left+x*r.width,r.top+y*r.height)!==n)return false
    return true
   }
   if(request.screen)return okForScreen()?n:null

@@ -186,7 +186,7 @@ module.exports=class Collector{
   this.label=(name?name+' · ':'')+'当前客户'
   this.log(this.label+' · 正在核对聊天标题与选中行')
   this.keepCurrent=true
-  try{yield await readCurrent(this)}finally{this.keepCurrent=false}
+  try{yield await readCurrent(this)}catch(e){require('./surface.js').report(this);throw e}finally{this.keepCurrent=false}
  }
  async *scan(date,limit=0,preview=false){
   const c=this.c
@@ -258,6 +258,7 @@ module.exports=class Collector{
      ctx.first=false
      ctx.unresolved=!!error
      if(error){
+      require('./surface.js').report(this)
       yield {unconfirmed:true,staff:staffCount,position:staffRead,reason:staffName+' · 第 '+staffRead+' 位客户 · '+error+'，已跳过，未上传'}
      }else{
       if(!strong)rec.warnings.push('未找到客户ID，按昵称统计，可能重名')

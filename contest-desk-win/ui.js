@@ -78,6 +78,12 @@ function draw(v){
  if(!r.active&&v.holdBatch&&v.pending.length)$('info').textContent+='　·　另有 '+v.pending.length+' 天批量任务暂缓，点“收集全部客户”可开始批量处理。'
  $('retry').hidden=r.active||r.quick||r.trial||r.selected||!(r.failed||v.pending.length)
  $('fix').hidden=r.active||!r.failed
+ const geometry=r.geometry&&(r.failed||r.unconfirmed||r.pendingFiles)?r.geometry:''
+ $('geometryBox').hidden=!geometry
+ if($('geometryValue').value!==geometry){
+  $('geometryValue').hidden=true
+  $('geometryValue').value=geometry
+ }
  $('logs').textContent=v.logs.slice().reverse().join('\n')
  $('history').textContent=v.reports.slice(0,14).map(x=>x.stamp+'　'+(x.mode||(x.selected?'仅当前客户':'历史任务'))+'　聊天日 '+x.date+'　'+x.phase+'　已读 '+x.seen+'　新增 '+x.added+'　失败 '+x.failed).join('\n')||'暂无历史记录'
  if(r.failed&&!r.active){
@@ -104,6 +110,20 @@ async function go(b){
     $('correction').textContent='已记住'+pickNames[b.dataset.pick]+'，可重新开始收集。';return
   }
   switch(b.id){
+   case 'copyGeometry':{
+    if($('geometryBox').hidden||!state.run?.geometry)break
+    const text=state.run.geometry
+    try{
+     await navigator.clipboard.writeText(text)
+     message('定位信息已复制。可粘贴给协助排查的人。')
+    }catch{
+     const el=$('geometryValue')
+     if(text!==el.value)break
+     el.hidden=false;el.focus();el.select()
+     message('已选中定位信息。按 Ctrl+C 即可复制。')
+    }
+    break
+   }
    case 'open':$('error').hidden=true;message('正在打开芝麻，请稍候…');message(await api('open'));break
    case 'selected':{
     if(!state.open)throw Error('先点“打开芝麻”，在中间选中要收集的客户')

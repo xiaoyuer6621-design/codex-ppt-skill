@@ -132,8 +132,28 @@ async function retry(fn,label){
  }
 }
 function saveReport(outcome){
- const v={...run,progress:undefined,employee:undefined,active:false,paused:false,phase:outcome,stamp:bj().replace('T',' ')}
+ const v={...run,progress:undefined,employee:undefined,geometry:undefined,active:false,paused:false,phase:outcome,stamp:bj().replace('T',' ')}
  db.set('reports',[v,...db.get('reports',[])].slice(0,365))
+}
+// Optional copy action. Rebuild from bounded integers only; no logs, arbitrary
+// labels, selectors, timestamps, URLs or message fragments are passed through.
+function geometryText(source){
+ if(!source||typeof source!=='object'||Array.isArray(source))return ''
+ const shape={窗口:2,客户栏:2,标题:0,消息栏:0,滚动候选:0,内嵌:0,命中:3,大框:3,滚动区:5,时间:2,滚动距离:0,缩放:0,路径:0,遮挡:0,页面:2}
+ const summary=[]
+ for(const [field,count] of Object.entries(shape)){
+  if(!Object.hasOwn(source,field))continue
+  const parts=count?source[field]:[source[field]]
+  if(!Array.isArray(parts)||parts.length!==(count||1))continue
+  const values=[]
+  for(let i=0;i<parts.length;i++){
+   const v=parts[i]
+   if(!Number.isSafeInteger(v)||Math.abs(v)>99999999)break
+   values.push(String(v))
+  }
+  if(values.length===parts.length)summary.push(field+' '+values.join(field==='窗口'||field==='页面'?'×':','))
+ }
+ return summary.length?'助手 2.2.9 · '+summary.join(' · '):''
 }
 const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|'+cfg.mainSheet+'|'+cfg.url.split('?')[0])+d
 function verifiedFiles(answer,rec){
@@ -184,6 +204,12 @@ async function execute(date,kind,manual=true){
    log('只收集 '+date+' 客户发来的消息和附件，跳过员工发送的内容 · '+(trial?'试读当前客户，不上传':dry?'只翻看，不下载或上传':result))
    if(!manual&&browser?.afterTrial)await close()
    const b=session(),unique=new Set()
+   const owner=run
+   b.onGeometry=source=>{
+    if(owner!==run||!owner.active)return
+    const text=geometryText(source)
+    if(text)owner.geometry=text
+   }
    b.afterTrial=false
    b.scope={date,today:run.startedDay,customerOnly:true}
    b.showWindow=manual
@@ -204,7 +230,7 @@ async function execute(date,kind,manual=true){
     if(quick){run.seen++;run.finished++;note(customerLabel,readTime||'请核对详细记录');continue}
     if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified228|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified229|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
@@ -246,7 +272,7 @@ async function execute(date,kind,manual=true){
     try{
      run.phase='核对比赛文件'
      log(customerLabel+'，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v228|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     const cacheKey='ai|v229|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
      let answer=engine.get(cacheKey,null)
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
@@ -524,6 +550,23 @@ server.listen(0,'127.0.0.1',async()=>{
    assert.ok(await p.locator('#switchCheck').isVisible())
    assert.ok(await p.locator('#tryCurrent').isVisible())
    assert.equal(await p.locator('#customerStatus').count(),1)
+   const measurements=geometryText({窗口:[1440,880],客户栏:[410,612],内嵌:4,命中:[2,7,3],滚动区:[612,110,795,680,920],时间:[5,4],标题:'示例联系人',页面:[1,'https://example.invalid/'],滚动距离:12345678901,日志:'合成正文'})
+   assert.equal(measurements,'助手 2.2.9 · 窗口 1440×880 · 客户栏 410,612 · 内嵌 4 · 命中 2,7,3 · 滚动区 612,110,795,680,920 · 时间 5,4')
+   assert.equal(geometryText('包含潜在敏感内容的原始日志'),'')
+   const copied=await p.evaluate(async geometry=>{
+    let value=''
+    const before=state
+    const mock={...before,logs:['合成正文'],run:{...before.run,geometry,employee:'测试人员',active:false,failed:0}}
+    draw(mock)
+    const hidden=document.getElementById('geometryBox').hidden
+    draw({...mock,run:{...mock.run,selected:true,failed:1,lastError:'演示失败'}})
+    const shown=!document.getElementById('geometryBox').hidden
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{value=text}}})
+    try{await go(document.getElementById('copyGeometry'))}
+    finally{delete navigator.clipboard;draw(before)}
+    return {hidden,shown,value}
+   },measurements)
+   assert.deepEqual(copied,{hidden:true,shown:true,value:measurements})
    assert.equal((await api({op:'settings'})).value.cfg.historyWait,8)
    assert.deepEqual(err,[])
    await ctx.close()

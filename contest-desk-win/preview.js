@@ -14,8 +14,14 @@ function unsafe(msg){const e=Error(msg);e.historyFailure=true;throw e}
 // Run in the frame containing the chat. Always revalidate this exact element
 // after checking the conversation header and before clicking the preview.
 function selectImage(chat,{href,candidate,previous,day}){
+ // Playwright serializes this function. Every enclosing host must be unobstructed.
+ function hitAt(n,x,y){
+  const tree=n.getRootNode()
+  if(tree===n.ownerDocument)return tree.elementFromPoint(x,y)
+  if(tree.mode!=='open'||!tree.host||!tree.elementFromPoint||hitAt(tree.host,x,y)!==tree.host)return null
+  return tree.elementFromPoint(x,y)
+ }
  if(day&&day.root!==chat)return null
- const doc=chat.ownerDocument
  const blocked='a,button,form,nav,header,footer,[target],[download],[contenteditable=true],[role=link],[role=menuitem],input,[hidden],[inert],[disabled],[aria-disabled=true],[class*="avatar" i],[class*="emoji" i],[class*="face-icon" i],[class*="head-img" i],[class*="headimg" i],[class*="qrcode" i],[class*="payment" i],[class*="sticker" i]'
  const hidden=n=>{const a=n.closest('[aria-hidden=true]');return a&&a!==chat&&chat.contains(a)}
  const secret=/付款|收款|扫码|转账|验证码|二维码|支付|发票|银行卡|身份证|联系方式|手机号|个人简历|名片|头像|报价单|订单详情|聊天红包|表情|转发|下载|打开链接|删除|撤回|私密|个人信息|收据|private|avatar|qrcode|payment|sticker|emoji|headimg|receipt|barcode|pay[-_]?code/i
@@ -66,14 +72,14 @@ function selectImage(chat,{href,candidate,previous,day}){
   else if(img.parentElement!==chat&&img.parentElement.innerText?.length<150)info.push(img.parentElement.innerText)
   if(src&&!src.startsWith('data:')){try{info.push(decodeURIComponent(src.slice(0,1800)))}catch{info.push(src.slice(0,1800))}}
   if(secret.test(info.join(' ')))continue
-  const hit=doc.elementFromPoint(x,y)
+  const hit=hitAt(img,x,y)
   if(!hit||hit.closest(blocked)||hidden(hit)||!chat.contains(hit))continue
   if(hit!==img){
    const mask=marked&&box.contains(hit)&&hit.closest('.ant-image-mask,.el-image__mask,.preview-mask,.ivu-image-mask')
    const holder=hit===img.parentElement&&hit!==chat&&hit.children.length===1&&!hit.innerText?.trim()
    if(!mask&&!holder)continue
    const d=hit.getBoundingClientRect(),cx=d.left+d.width/2,cy=d.top+d.height/2
-   if(cx<r.left||cx>r.right||cy<r.top||cy>r.bottom||doc.elementFromPoint(cx,cy)!==hit)continue
+   if(cx<r.left||cx>r.right||cy<r.top||cy>r.bottom||hitAt(hit,cx,cy)!==hit)continue
   }
   let danger=false
   for(const start of [hit,img])for(let n=start;n&&n!==chat;n=n.parentElement){
@@ -86,12 +92,19 @@ function selectImage(chat,{href,candidate,previous,day}){
  return null
 }
 function readLarger(el){
+ // Playwright serializes this function. Every enclosing host must be unobstructed.
+ function hitAt(n,x,y){
+  const tree=n.getRootNode()
+  if(tree===n.ownerDocument)return tree.elementFromPoint(x,y)
+  if(tree.mode!=='open'||!tree.host||!tree.elementFromPoint||hitAt(tree.host,x,y)!==tree.host)return null
+  return tree.elementFromPoint(x,y)
+ }
  const doc=el.ownerDocument,b=el.getBoundingClientRect()
  const canvas=el.tagName==='CANVAS',photo=el.tagName==='IMG',bg=!canvas&&!photo
  const w=canvas?el.width:photo?el.naturalWidth:b.width,h=canvas?el.height:photo?el.naturalHeight:b.height
  if(photo&&!el.complete||w*h>26000000||Math.max(w,h)<300||Math.min(w,h)<120||!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})||el.closest('[hidden],[inert],a,button,.viewer-list,.viewer-footer,.layui-layer-setwin,.ivu-modal-footer'))return null
  if(/付款|收款|转账|发票|报价单|银行卡|身份证|二维码|头像|私密|表情|qrcode|avatar/i.test([el.alt,el.title,el.className,el.getAttribute('aria-label')].join(' ')))return null
- if(b.width<110||b.height<110||doc.elementFromPoint(b.left+b.width/2,b.top+b.height/2)!==el)return null
+ if(b.width<110||b.height<110||hitAt(el,b.left+b.width/2,b.top+b.height/2)!==el)return null
  if(bg&&(!/^url\(/.test(getComputedStyle(el).backgroundImage)||el.innerText?.trim()||el.childElementCount))return null
  if(!bg)try{
   const factor=Math.min(1,2900/Math.max(w,h)),c=doc.createElement('canvas')
@@ -105,7 +118,7 @@ function readLarger(el){
  // For cross-origin content only screenshot the unobstructed media, never a dialog.
  if(b.width*b.height>6000000||b.left<0||b.top<0||b.right>innerWidth||b.bottom>innerHeight)return null
  for(const x of [.04,.5,.96])for(const y of [.04,.5,.96]){
-  if(doc.elementFromPoint(b.left+b.width*x,b.top+b.height*y)!==el)return null
+  if(hitAt(el,b.left+b.width*x,b.top+b.height*y)!==el)return null
  }
  return {screen:true}
 }

@@ -19,14 +19,14 @@ if(Test-Path $nodeLicense){Copy-Item $nodeLicense "$app\NODE-LICENSE.txt"}else{
  $ver=node -v
  Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/$ver/LICENSE" -OutFile "$app\NODE-LICENSE.txt"
 }
-Copy-Item -Path server.js,layout.js,conversation.js,rolling.js,viewport.js,panel.js,pictures.js,preview.js,materials.js,history.js,needs.js,staff.js,red-clock.js,day.js,day-guard.js,local.js,date-filter.js,engine.js,collector.js,feishu.js,analyzer.js,index.html,ui.js,package.json,package-lock.json -Destination $app
+Copy-Item -Path server.js,layout.js,conversation.js,rolling.js,viewport.js,surface.js,embedded.js,panel.js,pictures.js,preview.js,materials.js,history.js,needs.js,staff.js,red-clock.js,day.js,day-guard.js,local.js,date-filter.js,engine.js,collector.js,feishu.js,analyzer.js,index.html,ui.js,package.json,package-lock.json -Destination $app
 Copy-Item node_modules "$app\node_modules" -Recurse
 # Ship only the digit model used by the local header reader. Keep notices and licenses.
 $models=Join-Path $app 'node_modules\@tesseract.js-data\eng'
 if(!(Test-Path "$models\4.0.0_best_int\eng.traineddata.gz")){throw 'English OCR data missing'}
 if(Test-Path "$models\4.0.0\eng.traineddata.gz"){Remove-Item -LiteralPath "$models\4.0.0\eng.traineddata.gz"}
 Copy-Item README.md "$dest\使用说明.txt"
-$cases=@('browser','integration','switch','round','day','widechat','roll228','focusmode','left228','bubble228','compactcard','analysis227','paintstamp','overwide','clockreader','dayreal','realpanel','rescue','inner','wheel','selected','scrollpanel','history','references','names','picture','notice','slowhistory','guard','preview','download','current','layers','staff','needs','layout','date-filter','evidence','local','schedule','logic','feishu','ai','material')
+$cases=@('browser','integration','switch','round','day','widechat','roll228','surface229','embedded229','shadowhits229','focusmode','left228','bubble228','compactcard','analysis227','paintstamp','overwide','clockreader','dayreal','realpanel','rescue','inner','wheel','selected','scrollpanel','history','references','names','picture','notice','slowhistory','guard','preview','download','current','layers','staff','needs','layout','date-filter','evidence','local','schedule','logic','feishu','ai','material')
 $results=$cases | ForEach-Object -Parallel {
   $name=$_
   Set-Location $using:work

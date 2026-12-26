@@ -3,6 +3,7 @@
 // The wheel does not click anything. File access is guarded later, independently.
 const delay=n=>new Promise(r=>setTimeout(r,n))
 const paths=new WeakMap()
+const surface=require('./surface.js')
 function area(row,preferred){
  const doc=row.ownerDocument,W=innerWidth,H=innerHeight,r=row.getBoundingClientRect()
  const box=n=>n.getBoundingClientRect(),visible=n=>n.isConnected&&n.getClientRects().length&&!n.closest('[hidden],[inert],dialog,[role=dialog],[aria-modal=true],[role=menu]')&&(!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))
@@ -84,6 +85,10 @@ function metrics(a){
 }
 async function route(b,row){
  if(!b.c?.simple||!b.scope?.date)return null
+ if(b.survey&&!paths.has(b)){
+  const fresh=await surface.discover(b,row,b.survey).catch(()=>null)
+  if(fresh?.panel)return {...fresh,hit:{diag:b.survey}}
+ }
  const hit=await row.evaluate(area,paths.get(b)||'',{timeout:1450}).catch(()=>null)
  if(!hit)return null
  if(!hit.css&&paths.has(b)){
@@ -162,12 +167,17 @@ async function physical(b,row,hit,log){
 }
 async function measure(b,row){
  if(!b.p?.mouse||!b.c?.simple||!b.scope?.date)return
- paths.delete(b)
+ reset(b)
  const found=await route(b,row)
  if(!found)return
  const {hit,panel}=found
  const log=s=>b.log((b.label?b.label+' · ':'')+s)
  b.positionInfo=metrics(hit)
+ b.geometry=surface.metadata(b,hit.diag)
+ if(!panel||b.geometry.缩放!==100){
+  if(await surface.start(b,row,hit.diag).catch(()=>false))return
+  if(panel)b.survey=null
+ }
  if(!panel){
   if(await physical(b,row,hit,log))return
   if(b.keepCurrent||!b.noLaneLogged){log('核对右侧位置。'+b.positionInfo);b.noLaneLogged=true}
@@ -200,6 +210,9 @@ async function measure(b,row){
   return out
  },hit.alternatives,{timeout:1100}).catch(()=>[])
  const moved=changed.filter(k=>k.delta>0&&Math.abs(k.prev-k.now)<3).sort((a,b)=>b.delta-a.delta)[0]
+ b.geometry.滚动距离=moved?.delta||0
+ b.geometry.路径=1
+ b.geometry.滚动区=[box.x,box.y,hit.w,hit.h,hit.max].map(Math.round)
  if(moved){
   paths.set(b,moved.css)
   log('滚动条已移动，向上 '+moved.delta+' 像素，正在核对左侧客户消息')
@@ -209,6 +222,6 @@ async function measure(b,row){
  }
  b.positionInfo+='，右区 '+hit.w+'×'+hit.h+'，上翻 '+(moved?.delta||0)
 }
-function reset(b){paths.delete(b);b.positionInfo=''}
-function tracked(b){return paths.has(b)}
+function reset(b){paths.delete(b);b.positionInfo='';b.survey=null;b.geometry=null;b.mouseScale=null}
+function tracked(b){return paths.has(b)||!!b.survey}
 module.exports={route,measure,reset,tracked}

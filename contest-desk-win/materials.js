@@ -48,6 +48,13 @@ async function expand(rec,log=()=>{}){
 // Accessibility attributes on a containing desktop shell do not establish whether
 // a card is visible. Validate its real geometry and hit target within this chat.
 function cardInfo(el,{root,hover,day}){
+ // Playwright serializes this function. Every enclosing host must be unobstructed.
+ function hitAt(n,x,y){
+  const tree=n.getRootNode()
+  if(tree===n.ownerDocument)return tree.elementFromPoint(x,y)
+  if(tree.mode!=='open'||!tree.host||!tree.elementFromPoint||hitAt(tree.host,x,y)!==tree.host)return null
+  return tree.elementFromPoint(x,y)
+ }
  if(day&&(day.root!==root||!day.nodes.includes(el)))return null
  if(!root?.contains(el)||el===root||el.closest('[hidden],[inert],form,header,footer,nav,[aria-disabled=true],[contenteditable=true],[disabled],[target],input,textarea,[href^="javascript:"]'))return null
  const anchor=el.closest('a[href]')
@@ -74,7 +81,7 @@ function cardInfo(el,{root,hover,day}){
   if(n.checkVisibility&&!n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))return false
   const b=n.getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2
   if(!b.width||!b.height||x<=box.left||x>=box.right||y<=box.top||y>=box.bottom)return false
-  const node=n.ownerDocument.elementFromPoint(x,y)
+  const node=hitAt(n,x,y)
   return !!node&&n.contains(node)&&!node.closest('form,textarea,[contenteditable=true]')&&(!node.closest('a[href]')||hover||node.closest('a[href]')===anchor)
  }
  if(!check(el))return null
@@ -198,6 +205,13 @@ async function readCards(b,chat,files,warnings,seen,refresh){
 // Find the real bubble around a size label, never an arbitrary message link.
 // This function is serialized into the owning frame.
 function compactCards(root,{day,expected,focus,select}){
+ // Playwright serializes this function. Every enclosing host must be unobstructed.
+ function hitAt(n,x,y){
+  const tree=n.getRootNode()
+  if(tree===n.ownerDocument)return tree.elementFromPoint(x,y)
+  if(tree.mode!=='open'||!tree.host||!tree.elementFromPoint||hitAt(tree.host,x,y)!==tree.host)return null
+  return tree.elementFromPoint(x,y)
+ }
  if(!root.isConnected||day&&day.root!==root)return select?null:[]
  const owned=day?new Set(day.nodes):null,box=root.getBoundingClientRect(),doc=root.ownerDocument
  const forbidden='form,header,nav,footer,blockquote,[hidden],[inert],.quote,.quoted,.reply-preview,.forward-message,[role=menu],[role=dialog],[aria-disabled=true],[disabled],[contenteditable=true],[target],input,textarea,select,iframe,.avatar,.emoji'
@@ -218,7 +232,7 @@ function compactCards(root,{day,expected,focus,select}){
   if(n.checkVisibility&&!n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))return false
   const r=n.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2
   if(r.width<3||r.height<3||x<box.left||x>=box.right||y<box.top||y>=box.bottom)return false
-  return n.contains(doc.elementFromPoint(x,y))
+  return n.contains(hitAt(n,x,y))
  }
  const link=n=>{
   const a=n.closest('a[href]')

@@ -90,8 +90,13 @@ function sweep(row,inside=false){
  return {css:path(best.n),frame:best.frame}
 }
 const hosts=new WeakMap()
+const embedded=require('./embedded.js')
 async function messageViewport(b,target){
  const hit=await target.evaluate(sweep,false,{timeout:1400}).catch(()=>null)
+ if(!hit||hit.frame){
+  const child=await embedded.findEmbedded(b,target).catch(()=>null)
+  if(child)return child
+ }
  if(!hit)return null
  const outer=b.root().locator(hit.css)
  if(await outer.count().catch(()=>0)!==1||!await outer.isVisible().catch(()=>false))return null
@@ -116,6 +121,8 @@ async function messageViewport(b,target){
  finally{await handle.dispose().catch(()=>{})}
 }
 async function parentPane(panel){
+ const actual=await embedded.getParent(panel)
+ if(actual)return actual
  const host=hosts.get(panel)
  if(!host)return null
  const {frame,outer,source}=host

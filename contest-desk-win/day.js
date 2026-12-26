@@ -2,6 +2,13 @@
 // Executed as a single browser evaluation, including inside an iframe. Never
 // infer a date from a file name, a deadline in the conversation, or an unanchored clock.
 function inspectDay(chat,{date,today,keepNodes=false,screen=null,customerOnly=false}={}){
+ // Playwright serializes this function. Every enclosing host must be unobstructed.
+ function hitAt(n,x,y){
+  const tree=n.getRootNode()
+  if(tree===n.ownerDocument)return tree.elementFromPoint(x,y)
+  if(tree.mode!=='open'||!tree.host||!tree.elementFromPoint||hitAt(tree.host,x,y)!==tree.host)return null
+  return tree.elementFromPoint(x,y)
+ }
  const all=[...chat.querySelectorAll('*')],index=new Map(all.map((n,i)=>[n,i]))
  const out={stampCount:0,clockOnlyCount:0,paintedCount:0,redCount:0,screenCount:0,indices:[],lines:[],fromCustomer:[],earliest:'',latest:'',count:0,undated:0,firstTime:'',lastTime:'',visibleFirstTime:'',visibleLastTime:'',visibleCount:0,visibleBefore:false,visibleAfter:false}
  if(keepNodes){out.root=chat;out.nodes=[]}
@@ -227,7 +234,7 @@ function inspectDay(chat,{date,today,keepNodes=false,screen=null,customerOnly=fa
   if(!obs&&n.childElementCount&&[...n.children].some(c=>visible.has(c)&&c.getBoundingClientRect().top>r.top+12))continue
   const cx=(Math.max(bounds.left,r.left,0)+Math.min(bounds.right,r.right,win.innerWidth))/2
   const cy=(Math.max(top,r.top)+Math.min(bottom,r.bottom))/2
-  const hit=chat.ownerDocument.elementFromPoint(cx,cy)
+  const hit=hitAt(n,cx,cy)
   if(!hit||!(n.contains(hit)||hit!==chat&&hit.contains(n)&&chat.contains(hit)))continue
   const before=pseudo(n,'::before'),after=pseudo(n,'::after')
   const raw=norm(n.innerText??n.textContent)

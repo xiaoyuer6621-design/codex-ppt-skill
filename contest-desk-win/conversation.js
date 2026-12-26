@@ -85,7 +85,12 @@ function observe(el,row){
   let front=0,shield=0,covered=0
   for(const [x,y] of [[.18,.18],[.79,.19],[.5,.47],[.18,.8],[.79,.78]]){
    const px=left+w*x,py=top+h*y
-   const t=d.elementFromPoint(px,py)
+   let t=d.elementFromPoint(px,py)
+   for(let depth=0;t?.shadowRoot&&depth<10;depth++){
+    const next=t.shadowRoot.elementFromPoint(px,py)
+    if(!next||next===t)break
+    t=next
+   }
    if(!t)continue
    if(el.contains(t)){front++;continue}
    const stack=d.elementsFromPoint(px,py)
@@ -198,6 +203,11 @@ async function currentChat(b,target){
    if(!measured){
     const lane=await rolling.route(b,target).catch(()=>null)
     if(lane?.panel)return lane.panel
+    if(lane?.hit?.diag){
+     const g=lane.hit.diag
+     const extra=await require('./surface.js').discover(b,target,g).catch(()=>null)
+     if(extra?.panel){b.survey=g;return extra.panel}
+    }
    }
   }
   if(b.scope?.date)fresh=await target.evaluate(rightSide,{key,preferTimed:true,timePin:false}).catch(()=>'')
@@ -466,7 +476,9 @@ async function readCurrent(b){
   }
   if(Date.now()-start>13000){
    if(b.positionInfo)b.log('页面位置核对 · '+b.positionInfo)
-   throw Error(why+(b.positionInfo?'。'+b.positionInfo:''))
+   if(b.geometry&&b.onGeometry&&/窄侧栏|消息区定位|重新指定|指认聊天|重新识别三栏|多个内嵌/.test(why))
+    throw Error('未能确认右侧聊天区，未读取附件。请点下方“复制定位信息”')
+   throw Error(why+(b.positionInfo&&!b.onGeometry?'。'+b.positionInfo:''))
   }
   await pause(380)
  }
