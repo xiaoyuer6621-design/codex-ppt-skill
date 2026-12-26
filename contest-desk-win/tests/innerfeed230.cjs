@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict')
 const {chromium}=require('playwright-core')
 const innerFeed=require('../inner-feed.js')
+const {resolveFeed}=require('../embedded.js')
 async function test(){
  const br=await chromium.launch(process.env.TEST_BROWSER_PATH?{executablePath:process.env.TEST_BROWSER_PATH,headless:true}:{channel:'msedge',headless:true})
  try{
@@ -16,8 +17,8 @@ async function test(){
   const read=()=>body.evaluate(innerFeed)
   const selected=async info=>{
    assert.ok(info.chain&&info.problem===0,JSON.stringify(info))
-   let target=frame
-   for(const css of info.chain)target=target.locator('css='+css)
+   const target=await resolveFeed(frame,info.chain)
+   assert.ok(target,JSON.stringify(info))
    assert.equal(await target.count(),1)
    return target
   }
@@ -53,6 +54,8 @@ async function test(){
   const deep=await read()
   assert.equal(deep.chain?.length,3,JSON.stringify(deep))
   assert.equal(await (await selected(deep)).getAttribute('id'),'lane')
+  assert.equal(await (await selected(deep)).evaluate(n=>n.scrollHeight-n.clientHeight),2150)
+  assert.equal(await resolveFeed(frame,[...deep.chain.slice(0,-1),'div']),null)
   for(const extra of ['<input type="password">','<input name="api_key">','<div class="payment" style="position:fixed;inset:0"></div>']){
    await show(extra+feed)
    assert.equal((await read()).problem,2)

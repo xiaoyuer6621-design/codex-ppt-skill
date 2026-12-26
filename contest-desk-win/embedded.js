@@ -148,6 +148,45 @@ function externalPair(frame,site){
   return {main:top.origin,owner:owner.origin,child:child.origin}
  }catch{return null}
 }
+// Playwright's CSS engine pierces open shadow trees. The same nth-of-type
+// sequence may occur on both the feed and its first child. Reconstruct the
+// exact local path in each DOM root and require one unambiguous result.
+async function resolveFeed(frame,selectors){
+ if(!selectors?.length)return null
+ let target=frame
+ for(let i=0;i<selectors.length;i++){
+  const query=target.locator('css='+selectors[i])
+  if(!i){
+   if(await query.count()!==1)return null
+   target=query
+   continue
+  }
+  const path=selectors.slice(0,i+1)
+  const index=await query.evaluateAll((nodes,path)=>{
+   if(!nodes.length)return -1
+   let ref=nodes[0].ownerDocument
+   for(let i=0;i<path.length;i++){
+    const hits=ref?.querySelectorAll(path[i])
+    if(!hits||hits.length!==1)return -1
+    ref=i===path.length-1?hits[0]:hits[0].shadowRoot
+   }
+   return nodes.indexOf(ref)
+  },path)
+  if(index<0)return null
+  target=query.nth(index)
+ }
+ if(selectors.length>1&&!await target.evaluate((n,path)=>{
+  let root=n.ownerDocument
+  for(const css of path){
+   const entries=root?.querySelectorAll(css)
+   if(!entries||entries.length!==1)return false
+   if(entries[0]===n)return true
+   root=entries[0].shadowRoot
+  }
+  return false
+ },selectors,timeout))return null
+ return target
+}
 async function discover(b,root,item,site,chain,survey){
  const geometry=b.geometry||{},depth=chain.length+1
  const state=(code,source=0,num=1)=>{geometry.内页=[depth,num,source,code]}
@@ -192,12 +231,8 @@ async function discover(b,root,item,site,chain,survey){
  }
  if(!selectors){state(20+detail.problem,source);return null}
  state(15,source)
- let panel=frame
- for(const selector of selectors){
-  panel=panel.locator('css='+selector)
-  if(await panel.count()!==1)return null
- }
- if(!await panel.isVisible())return null
+ const panel=await resolveFeed(frame,selectors)
+ if(!panel||!await panel.isVisible())return null
  issued.set(panel,next)
  state(16,source)
  await getParent(panel)
@@ -241,4 +276,4 @@ function problem(b){
  if(code===23)return '已进入聊天内页，但没有找到可滚动的消息列表'
  return '聊天内页尚未加载完毕或发生变化，未读取附件'
 }
-module.exports={findEmbedded,getParent,problem}
+module.exports={findEmbedded,getParent,problem,resolveFeed}
