@@ -151,6 +151,26 @@ function externalPair(frame,site){
 // Playwright's CSS engine pierces open shadow trees. The same nth-of-type
 // sequence may occur on both the feed and its first child. Reconstruct the
 // exact local path in each DOM root and require one unambiguous result.
+function locateLocal(nodes,path){
+ const matching=[]
+ for(const [idx,node] of nodes.entries()){
+  let ref=node
+  const actual=[]
+  while(ref){
+   const steps=[],scope=ref.getRootNode(),d=ref.ownerDocument
+   for(let n=ref;n&&n!==d.documentElement;n=n.parentElement){
+    let pos=1
+    for(let prev=n.previousElementSibling;prev;prev=prev.previousElementSibling)if(prev.localName===n.localName)pos++
+    steps.unshift(n.localName+':nth-of-type('+pos+')')
+   }
+   if(scope===d)steps.unshift('html')
+   actual.unshift(steps.join(' > '))
+   ref=scope.host
+  }
+  if(actual.length===path.length&&actual.every((step,i)=>step===path[i]))matching.push(idx)
+ }
+ return matching.length===1?matching[0]:-1
+}
 async function resolveFeed(frame,selectors){
  if(!selectors?.length)return null
  let target=frame
@@ -161,30 +181,11 @@ async function resolveFeed(frame,selectors){
    target=query
    continue
   }
-  const path=selectors.slice(0,i+1)
-  const index=await query.evaluateAll((nodes,path)=>{
-   if(!nodes.length)return -1
-   let ref=nodes[0].ownerDocument
-   for(let i=0;i<path.length;i++){
-    const hits=ref?.querySelectorAll(path[i])
-    if(!hits||hits.length!==1)return -1
-    ref=i===path.length-1?hits[0]:hits[0].shadowRoot
-   }
-   return nodes.indexOf(ref)
-  },path)
+  const index=await query.evaluateAll(locateLocal,selectors.slice(0,i+1))
   if(index<0)return null
   target=query.nth(index)
  }
- if(selectors.length>1&&!await target.evaluate((n,path)=>{
-  let root=n.ownerDocument
-  for(const css of path){
-   const entries=root?.querySelectorAll(css)
-   if(!entries||entries.length!==1)return false
-   if(entries[0]===n)return true
-   root=entries[0].shadowRoot
-  }
-  return false
- },selectors,timeout))return null
+ if(selectors.length>1&&await target.evaluateAll(locateLocal,selectors)!==0)return null
  return target
 }
 async function discover(b,root,item,site,chain,survey){
