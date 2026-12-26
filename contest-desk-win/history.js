@@ -75,6 +75,9 @@ async function walk(b,initial,refresh,capture){
  finally{
   if(lease.handle)await lease.handle.dispose().catch(()=>{})
   lease.cache.clear()
+  // End the per-chat worker even when this walk was called directly (e.g. a
+  // preview or a cancelled read without the app's normal task cleanup).
+  await require('./red-clock.js').stopClock()
  }
 }
 async function walkScreens(b,initial,refresh,capture,lease){
