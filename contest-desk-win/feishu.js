@@ -5,6 +5,19 @@ const col = i=>i<26?String.fromCharCode(i+65):col(Math.floor(i/26)-1)+col(i%26);
 const cell = v=>v==null?'':Array.isArray(v)?v.map(cell).join(''):typeof v==='object'?String(v.text??v.link??v.name??''):String(v);
 const safe = v=>cell(v).replace(/\0/g,'').replace(/^(\s*[=+\-@])/,"'$1");
 const MAIN='比赛资料总库';
+const parseFolder=value=>{
+ const raw=String(value||'').trim()
+ const id=raw.match(/^(?:https:\/\/(?:[\w-]+\.)*feishu\.cn\/drive\/folder\/)?([\w-]+)\/?(?:\?.*)?$/)?.[1]
+ if(!id)fail('请填写存放原件的文件夹链接，网址应包含 /drive/folder/')
+ return id
+}
+function remoteError(res,d,message){
+ const err=new Error(message)
+ err.code=Number(d?.code)||Number(res.status)||0
+ const trace=String(res.headers?.get?.('x-tt-logid')||res.headers?.get?.('x-request-id')||d?.error?.log_id||'')
+ err.logId=/^[A-Za-z0-9_-]{10,90}$/.test(trace)?trace:''
+ throw err
+}
 module.exports=class Feishu{
  constructor(config,log=()=>{}){this.c=config;this.log=log;this.tabs=new Map()}
  async api(path,body,method=body?'POST':'GET'){
@@ -29,10 +42,12 @@ module.exports=class Feishu{
    if(res.ok&&d?.code===0)return auth?d:d.data||{};
    if(i<2&&method==='GET'&&(res.status===429||res.status>=500||d?.code===99991400)){await sleep(1300*(i+1));continue}
    const step=auth?'验证应用':path.startsWith('/wiki/')?'读取知识库表格':path.startsWith('/drive/')?'上传原件':path.endsWith('/sheets_batch_update')?'新建工作表':path.endsWith('/dimension_range')?'扩充工作表':method==='GET'?'读取工作表':'写入工作表'
-   if(d?.code===91403)fail('飞书 '+step+' 被拒绝（91403）。请检查应用对'+(path.startsWith('/drive/')?'原件文件夹':'目标表格')+'的编辑权限')
-   if(d?.code===99991672)fail('飞书 '+step+' 缺少应用接口权限（99991672），请检查已发布版本的权限')
+   if(path.startsWith('/drive/v1/files/upload_')&&Number(d?.code)===1061004)
+     remoteError(res,d,'飞书拒绝写入原件文件夹（1061004）。点“飞书设置 → 上传测试文件”单独检查，不用重新翻聊天。')
+   if(d?.code===91403)remoteError(res,d,'飞书 '+step+' 被拒绝（91403）。请检查应用对'+(path.startsWith('/drive/')?'原件文件夹':'目标表格')+'的编辑权限')
+   if(d?.code===99991672)remoteError(res,d,'飞书 '+step+' 缺少应用接口权限（99991672），请检查已发布版本的权限')
    const hint=auth?'检查应用凭据':path.startsWith('/wiki/')?'检查知识库节点及应用阅读权限':path.startsWith('/drive/')?'检查云空间目录及应用上传权限':'检查应用已发布、表格协作权限和列类型';
-   fail('飞书接口错误 '+(Number(d?.code)||res.status)+'，请'+hint);
+   remoteError(res,d,'飞书接口错误 '+(Number(d?.code)||res.status)+'，请'+hint);
   }
  }
  async list(){
@@ -182,10 +197,12 @@ module.exports=class Feishu{
  }
  async upload(buffer,filename){
   if(!this.host)await this.probe();
+  const token=await this.sendOriginal(buffer,filename)
+  return this.host+'/file/'+token
+ }
+ async sendOriginal(buffer,filename){
   filename=String(filename).replace(/[\x00-\x1f\\\/:*?"<>|]/g,"_").slice(-180);
-  const raw=String(this.c.folderToken||'').trim();
-  const folder=raw.match(/^(?:https:\/\/(?:[\w-]+\.)*feishu\.cn\/drive\/folder\/)?([\w-]+)\/?(?:\?.*)?$/)?.[1];
-  if(!folder)fail('请配置可写飞书文件夹链接或 folder token');
+  const folder=parseFolder(this.c.folderToken);
   const m={file_name:filename,parent_type:'explorer',parent_node:folder,size:buffer.length};
   const send=async(op,data,b)=>{
    const f=new FormData();
@@ -205,6 +222,68 @@ module.exports=class Feishu{
    d=await this.api('/drive/v1/files/upload_finish',{upload_id,block_num});
   }
   if(!d.file_token)fail('未收到飞书文件标识，请核对云空间');
-  return this.host+'/file/'+d.file_token;
+  return d.file_token;
+ }
+ // Runs only on an explicit click. No sheet calls, customer data, or token
+ // values are passed to the dashboard. Metadata lookup is best effort.
+ async checkDrive(){
+  const {appId,appSecret}=this.c
+  if(!appId||!appSecret)fail('请填写应用 ID 和密钥。使用已保存的同一个应用时可留空密钥')
+  const id=parseFolder(this.c.folderToken)
+  const result={ok:false,bot:'',folder:'',message:'',logId:'',code:0}
+  const label=x=>{
+   if(typeof x!=='string'||[appId,appSecret,this.token,id].some(s=>s&&x.includes(s))||/https?:\/\//i.test(x))return ''
+   return x.replace(/[\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,70)
+  }
+  let token
+  try{token=await this.api('/auth/v3/tenant_access_token/internal',{app_id:appId,app_secret:appSecret})}
+  catch(e){
+   result.code=Number(e.code)||0
+   result.logId=e.logId||''
+   result.message=result.code?'飞书未验证此应用。请核对应用 ID 和密钥是否属于同一个应用。':'无法连接飞书，未执行测试上传。'
+   return result
+  }
+  if(!token?.tenant_access_token)fail('飞书未返回应用凭证，未上传')
+  this.token=token.tenant_access_token
+  this.exp=Date.now()+((token.expire||3600)-120)*1000
+  // Each optional read gets a separate short deadline and is never retried.
+  const aux=async path=>{
+   try{
+    const reply=await fetch('https://open.feishu.cn/open-apis'+path,{headers:{Authorization:'Bearer '+this.token},redirect:'error',signal:AbortSignal.timeout(6500)})
+    const d=await reply.json()
+    if(reply.ok&&d?.code===0)return {ok:true,data:path==='/bot/v3/info'?d.bot||d.data?.bot:d.data}
+    return {ok:false,code:Number(d?.code)||reply.status}
+   }catch{return {ok:false,code:0}}
+  }
+  const [bot,meta]=await Promise.all([aux('/bot/v3/info'),aux('/drive/explorer/v2/folder/'+id+'/meta')])
+  result.bot=label(bot.data?.app_name)
+  result.folder=label(meta.data?.name||meta.data?.meta?.name)
+  if(meta.ok&&meta.data?.token&&meta.data.token!==id)fail('文件夹标识不一致，为避免传错位置，已取消测试')
+  const filename='比赛文件助手-上传测试-'+new Date(Date.now()+28800000).toISOString().slice(0,19).replace(/[-:T]/g,'')+'.txt'
+  try{
+   await this.sendOriginal(Buffer.from('比赛文件助手上传测试。此文件不含客户资料，可以删除。\r\n','utf8'),filename)
+   result.ok=true
+   result.message='飞书已接收 '+filename+'。请检查这个文件是否在预期目录内，确认后再收集当前客户。'
+  }catch(e){
+   result.code=Number(e.code)||0
+   result.logId=e.logId||''
+   if(result.code===1061004){
+    const read=meta.ok?'应用能读取目标目录，飞书仍拒绝上传。':
+     meta.code===1061004||meta.code===91403?'飞书同时拒绝了读取目录信息和写入测试文件。':
+     meta.code===1061003?'未找到这个目录。请从已授权的文件夹重新复制链接。':
+     '飞书拒绝写入。未能单独验证目录读取权限。'
+    const check=result.bot?'核对上方应用与群机器人是否一致。':'未取得机器人名称，请核对应用 ID。'
+    result.message=read+check+'请确认第二栏指向已授权的文件夹，且应用发布范围包含文件夹所有者。若都正确，用自己新建的空文件夹对同一群开放编辑再测试，或将日志号交给飞书支持。'
+   }else if(result.code===99991672){
+    result.message='请在飞书开发者后台核对该应用已发布版本的云空间文件上传接口权限。'
+   }else if(result.code===1061003){
+    result.message='请打开原件文件夹，复制地址栏中带 /drive/folder/ 的完整链接，替换第二栏后再测。'
+   }else if(result.code===91403){
+    result.message='飞书拒绝访问目标目录，请核对实际文件夹和应用机器人。'
+   }else{
+    result.message=result.code?'飞书未确认上传，请按上方错误码查询本次上传日志。':'未收到上传结果。请先在目标文件夹查看有无测试文件，再决定是否重试。'
+   }
+  }
+  return result
  }
 };

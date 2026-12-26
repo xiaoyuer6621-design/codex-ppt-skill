@@ -26,7 +26,7 @@ $models=Join-Path $app 'node_modules\@tesseract.js-data\eng'
 if(!(Test-Path "$models\4.0.0_best_int\eng.traineddata.gz")){throw 'English OCR data missing'}
 if(Test-Path "$models\4.0.0\eng.traineddata.gz"){Remove-Item -LiteralPath "$models\4.0.0\eng.traineddata.gz"}
 Copy-Item README.md "$dest\使用说明.txt"
-$cases=@('browser','integration','switch','round','day','widechat','roll228','iframe230','innerfeed230','frameorigin230','surface229','embedded229','shadowhits229','focusmode','left228','bubble228','compactcard','analysis227','paintstamp','overwide','clockreader','dayreal','realpanel','rescue','inner','wheel','selected','scrollpanel','history','references','names','picture','notice','slowhistory','guard','preview','download','current','layers','staff','needs','layout','date-filter','evidence','local','schedule','logic','feishu','ai','material')
+$cases=@('browser','integration','switch','round','day','widechat','roll228','drive231','images231','iframe230','innerfeed230','frameorigin230','surface229','embedded229','shadowhits229','focusmode','left228','bubble228','compactcard','analysis227','paintstamp','overwide','clockreader','dayreal','realpanel','rescue','inner','wheel','selected','scrollpanel','history','references','names','picture','notice','slowhistory','guard','preview','download','current','layers','staff','needs','layout','date-filter','evidence','local','schedule','logic','feishu','ai','material')
 $results=$cases | ForEach-Object -Parallel {
   $name=$_
   Set-Location $using:work

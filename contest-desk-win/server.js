@@ -165,7 +165,7 @@ function geometryText(source){
   }
   if(values.length===parts.length)summary.push(field+' '+values.join(field==='窗口'||field==='页面'?'×':','))
  }
- return summary.length?'助手 2.3.0 · '+summary.join(' · '):''
+ return summary.length?'助手 2.3.1 · '+summary.join(' · '):''
 }
 const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|'+cfg.mainSheet+'|'+cfg.url.split('?')[0])+d
 function verifiedFiles(answer,rec){
@@ -201,7 +201,7 @@ async function execute(date,kind,manual=true){
    return url
   }
  }
- const ai=c.aiConsent?new Analyzer(c,log):new LocalAnalyzer(c,log),engine=new Engine(c,db,f,log)
+ const ai=c.aiConsent?new Analyzer(c,log):new LocalAnalyzer(c,log,gate),engine=new Engine(c,db,f,log)
  const result=c.cloud?'飞书':'本机'
  let outcome='未完成',ok=false,initialized=false
  try{
@@ -251,7 +251,7 @@ async function execute(date,kind,manual=true){
     if(quick){run.seen++;run.finished++;note(customerLabel,readTime||'请核对详细记录');continue}
     if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified230|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified231|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
@@ -263,7 +263,7 @@ async function execute(date,kind,manual=true){
 
     if(trial){
       run.phase='正在本机分析'
-      const answer=await new LocalAnalyzer(c,log).analyze(rec)
+      const answer=await new LocalAnalyzer(c,log,gate).analyze(rec)
       await gate()
       const verified=verifiedFiles(answer,rec)
       enrich(verified,rec)
@@ -293,15 +293,20 @@ async function execute(date,kind,manual=true){
     try{
      run.phase='核对比赛文件'
      log(customerLabel+'，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v230|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     const cacheKey='ai|v231|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
      let answer=engine.get(cacheKey,null)
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
       if(c.aiConsent&&rec.files.some(f=>/\.(doc|png|jpeg|jpg|webp|pdf)$/i.test(f.name))){
-       const local=await new LocalAnalyzer(c,log).analyze(rec)
+       const local=await new LocalAnalyzer(c,log,gate).analyze(rec)
        const accepted=new Set(answer.records.flatMap(r=>r.fileIndexes))
        answer.records.push(...local.records.filter(r=>!accepted.has(r.fileIndexes[0])))
-       answer.warnings=[...new Set([...answer.warnings.filter(x=>!/未开启视觉识别|扫描页识别未开启/.test(x)),...local.warnings.filter(w=>{const m=w.match(/^第(\d+)份/);return !m||!accepted.has(Number(m[1])-1)})])]
+       answer.warnings=[...new Set([...answer.warnings.filter(x=>!/未开启视觉识别|扫描页识别未开启/.test(x)).map(x=>{
+         const index=x.match(/^附件(\d+) /)
+         if(index&&/在线识图/.test(x)&&local.records.some(v=>v.fileIndexes.includes(Number(index[1])-1)))
+          return '第'+index[1]+'份材料已改用本机分批识别并核实比赛信息'
+         return x
+       }),...local.warnings.filter(w=>{const m=w.match(/^第(\d+)份/);return !m||!accepted.has(Number(m[1])-1)})])]
       }
       if(answer.records.length&&!pending(answer.warnings))engine.put(cacheKey,answer)
      }
@@ -466,6 +471,15 @@ async function command(p){
      persist({selectors,url:info.url});browser.c=config();browser.s=selectors
      return selector
     }
+    case 'checkDrive':{
+     const appId=String(p.data?.appId||'').trim(),folderToken=String(p.data?.folderToken||'').trim()
+     const supplied=String(p.data?.appSecret||'').trim()
+     if(!appId||!folderToken)fail('请填写应用 ID 和存放原件的飞书文件夹链接')
+     const appSecret=supplied||(appId===cfg.appId?cfg.appSecret:'')
+     if(!appSecret)fail('请为这个应用填写配套的密钥')
+     const response=await new Feishu({appId,appSecret,folderToken}).checkDrive()
+     return {...response,changed:!cfg.cloud||appId!==cfg.appId||appSecret!==cfg.appSecret||folderToken!==cfg.folderToken}
+    }
     case 'bind':{
      const values={cloud:true}
      for(const k of ['appId','appSecret','folderToken','feishuUrl','mainSheet','mapping'])if(p.data[k]!=null)values[k]=p.data[k]
@@ -570,6 +584,12 @@ server.listen(0,'127.0.0.1',async()=>{
    await p.locator('#setupCloud').click()
    await p.locator('#cloudPanel[open] #bind').waitFor({state:'visible',timeout:6000})
    assert.equal(await p.locator('#bind').isVisible(),true)
+   assert.equal(await p.locator('#checkDrive').isVisible(),true)
+   await p.locator('#checkDrive').click()
+   await p.waitForFunction(()=>document.getElementById('driveReport').textContent.includes('请填写'),undefined,{timeout:5000})
+   await p.locator('#folderToken').fill('demo')
+   assert.equal(await p.locator('#driveReport').isVisible(),false)
+   await p.locator('#folderToken').fill('')
    await p.locator('#bind').click()
    await p.waitForFunction(()=>document.querySelector('#cloudPanel .result').textContent.includes('请填写'),undefined,{timeout:5000})
    await p.keyboard.press('Escape');await p.locator('#cloudPanel').waitFor({state:'hidden'})
@@ -587,7 +607,7 @@ server.listen(0,'127.0.0.1',async()=>{
    assert.ok(await p.locator('#tryCurrent').isVisible())
    assert.equal(await p.locator('#customerStatus').count(),1)
    const measurements=geometryText({窗口:[1440,880],客户栏:[410,612],内嵌:4,命中:[2,7,3],滚动区:[612,110,795,680,920],时间:[5,4],标题:'示例联系人',页面:[1,'https://example.invalid/'],滚动距离:12345678901,日志:'合成正文'})
-   assert.equal(measurements,'助手 2.3.0 · 窗口 1440×880 · 客户栏 410,612 · 内嵌 4 · 命中 2,7,3 · 滚动区 612,110,795,680,920 · 时间 5,4')
+   assert.equal(measurements,'助手 2.3.1 · 窗口 1440×880 · 客户栏 410,612 · 内嵌 4 · 命中 2,7,3 · 滚动区 612,110,795,680,920 · 时间 5,4')
    assert.equal(geometryText('包含潜在敏感内容的原始日志'),'')
    const copied=await p.evaluate(async geometry=>{
     let value=''

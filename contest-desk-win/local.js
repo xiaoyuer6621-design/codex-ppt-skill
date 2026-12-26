@@ -177,33 +177,66 @@ function readNotice(text,i){
   fileIndexes:[i],fileEvidence:[{fileIndex:i,source:'local',title,requirement:strip(proof[0])}],correction:/延期通知|补充通知|更正通知/.test(line)}
 }
 class LocalAnalyzer{
- constructor(c,log){this.c=c;this.log=log}
+ constructor(c,log,gate){this.c=c;this.log=log;this.gate=gate}
  async analyze(rec){
   const warnings=[...(rec.warnings||[])],records=[]
   for(const [i,f] of rec.files.entries()){
    if(!/\.(docx?|xlsx|pptx|pdf|txt|png|webp|jpe?g)$/i.test(f.name)){warnings.push('此格式无法解析，需复核');continue}
+   await this.gate?.()
+   const prefix='第'+(i+1)+'份材料'
+   let unsafe=false
    try{
-    this.log('正在本机识别第 '+(i+1)+' 份材料')
-    const parts=await Analyzer.readFile(f.name,f.buffer,true,true)
-    warnings.push(...parts.warnings)
-    let body=parts.text||''
-    let unsafe=false
-    for(const picture of parts.images){
+    this.log('正在本机识别'+prefix)
+    let batch=0,scanned=0
+    const inserts=[],blurred=[]
+    const onBatch=async images=>{
+     batch++
+     for(const picture of images){
+      await this.gate?.()
+      this.log(prefix+' · 第'+batch+'批 · 正在本机识别'+picture.label)
       const img=Buffer.from(picture.data.split(',')[1]||'','base64')
-      if(!img.length)continue
+      if(!img.length)throw Error('识别副本异常')
       const scan=await pictureText(img,i)
-      if(privateFile.test(scan.text.replace(/\s/g,''))){unsafe=true;break}
+      if(privateFile.test(scan.text.replace(/\s/g,''))){
+       unsafe=true
+       throw Error('私人资料')
+      }
       if(scan.confidence<50||scan.text.trim().length<12){
-       if(!parts.text||topic.test(scan.text))warnings.push('第'+(i+1)+'份图片模糊或文字不足，待核实，未采用该图的文字')
+       blurred.push({label:picture.label,topic:topic.test(scan.text)})
        continue
       }
-      body+='\n'+scan.text
+      if((scanned+=scan.text.length)>240000)throw Error('识别文字过长')
+      inserts.push({offset:picture.offset,text:scan.text})
+     }
     }
-    if(unsafe)continue
+    const parts=await Analyzer.readFile(f.name,f.buffer,true,true,{local:true,onBatch})
+    for(const warning of parts.warnings)warnings.push(prefix+' · '+warning)
+    // Never publish a partial extraction after a decode or size failure.
+    if(parts.warnings.some(s=>/无法解析|超限|结构异常|图片头无法读取/.test(s)))continue
+    const uncertain=blurred.filter(x=>!parts.text||x.topic)
+    if(uncertain.length){
+     const labels=uncertain.slice(0,3).map(x=>x.label).join('、')
+     warnings.push(prefix+' · '+labels+(uncertain.length>3?'等'+uncertain.length+'处':'')+'模糊或文字不足，待核实，未采用该图的文字')
+    }
+    const text=parts.text||''
+    const fragments=[]
+    let pos=0
+    for(const {offset, text:scan} of inserts){
+     const at=Number.isInteger(offset)?Math.min(text.length,Math.max(pos,offset)):text.length
+     if(at>pos)fragments.push(text.slice(pos,at))
+     fragments.push(scan)
+     pos=at
+    }
+    fragments.push(text.slice(pos))
+    const body=fragments.join('\n')
     const r=readNotice(body,i)
     if(r){if(f.rendered)r.备注+=' 图片为页面副本。';if(f.fromZip)r.备注+=' 来自压缩包内已核对的材料。';records.push(r)}
-    else if(topic.test(body.replace(/\s/g,''))||parts.images.length&&body.trim())warnings.push('第'+(i+1)+'份材料未同时识别到明确通知标题和要求，待核实，请查看原件，暂未上传')
-   }catch{warnings.push('附件解析未完成，未上传该附件')}
+    else if(topic.test(body.replace(/\s/g,''))||parts.imageCount&&body.trim())warnings.push(prefix+'未同时识别到明确通知标题和要求，待核实，请查看原件，暂未上传')
+   }catch(e){
+    await this.gate?.()
+    if(unsafe)warnings.push(prefix+'可能包含私人资料，已跳过，未上传')
+    else warnings.push(prefix+(e.message==='识别文字过长'?'识别文字超限，超过 24 万字，待核实，未上传':'附件解析未完成，未上传该附件'))
+   }
   }
   return {records,warnings:[...new Set(warnings)]}
  }

@@ -21,7 +21,35 @@ async function api(op,args={}){
  return data.value
 }
 function fields(ids){return Object.fromEntries(ids.map(k=>[k,$(k).type==='checkbox'?$(k).checked:$(k).value.trim()]))}
+let driveRevision=0
+function clearDriveReport(){
+ driveRevision++
+ const area=$('driveReport')
+ area.textContent=''
+ area.hidden=true
+}
+async function checkDrive(){
+ const revision=++driveRevision,area=$('driveReport'),panel=$('cloudPanel')
+ const data=fields(['appId','appSecret','folderToken'])
+ panel.querySelector('.result').textContent=''
+ area.className='hint'
+ area.textContent='正在测试飞书文件夹的上传权限…'
+ area.hidden=false
+ let r
+ try{r=await api('checkDrive',{data})}
+ catch(e){r={ok:false,message:e.message}}
+ if(revision!==driveRevision||!panel.open)return
+ if(Object.keys(data).some(k=>$(k).value.trim()!==data[k])){clearDriveReport();return}
+ area.className=r.ok?'hint':'note'
+ area.textContent=[
+  r.ok?'测试文件已上传':(r.code?'上传测试未通过（错误码 '+r.code+'）':'上传测试未完成'),
+  [r.bot&&'应用　'+r.bot,r.folder&&'文件夹　'+r.folder].filter(Boolean).join('　·　'),
+  r.message,r.logId&&'飞书日志号　'+r.logId,
+  r.ok&&r.changed&&'请点“连接并启用上传”保存改动。'
+ ].filter(Boolean).join('\n')
+}
 async function loadSettings(){
+ clearDriveReport()
  const ret=await api('settings')
  cfg=ret.cfg;headers=ret.headers
  for(const k of [...options,...cloud,'time','startup','auto','scheduleToday']){
@@ -79,7 +107,7 @@ function draw(v){
  $('retry').hidden=r.active||r.quick||r.trial||r.selected||!(r.failed||v.pending.length)
  $('frameBox').hidden=!v.frameOffer||r.active
  $('frameSite').textContent=v.frameOffer?.host||''
- $('fix').hidden=r.active||!r.failed||!!v.frameOffer
+ $('fix').hidden=r.active||!r.failed||!!v.frameOffer||/1061004|飞书/.test(r.lastError||'')
  const geometry=r.geometry&&(r.failed||r.unconfirmed||r.pendingFiles)?r.geometry:''
  $('geometryBox').hidden=!geometry
  if($('geometryValue').value!==geometry){
@@ -175,6 +203,7 @@ async function go(b){
      $('options').close();message('设置已保存');break
    }
    case 'savePlan':await api('save',{data:fields(['auto','time','startup','scheduleToday'])});$('plan').close();message('定时设置已保存');break
+   case 'checkDrive':await checkDrive();break
    case 'bind':{
     const data=fields(cloud)
     data.mapping=Object.fromEntries(headers.map((h,i)=>[h,$('col'+i).value.trim()]).filter(x=>x[1]))
@@ -198,6 +227,8 @@ async function go(b){
  }finally{b.disabled=false;working=false;if(!document.querySelector('dialog[open]')&&['save','savePlan','start','bind','localOnly','clearPoints'].includes(b.id))await loadSettings();refresh().catch(()=>{})}
 }
 async function boot(){
+ $('cloudPanel').addEventListener('input',clearDriveReport)
+ $('cloudPanel').addEventListener('close',clearDriveReport)
  for(const [k,v] of Object.entries(pickNames)){const b=document.createElement('button');b.dataset.pick=k;b.textContent=v;$('repairBtns').append(b)}
  await loadSettings();await refresh()
  $('from').onchange=()=>{$('to').value=$('from').value;select('custom')}

@@ -77,9 +77,39 @@ async function unpack(buf, use, budget) {
   return entries.sort((a,b)=>a[0].localeCompare(b[0],'en',{numeric:true}));
 }
 
-async function extract(name,buf,pictures,strict=false) {
+// Inspect raster dimensions before allocating the full decoded image.
+function imageSize(raw){
+  if(raw.length<12)return null;
+  if(raw.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))&&raw.length>=24&&raw.toString('ascii',12,16)==='IHDR')
+    return [raw.readUInt32BE(16),raw.readUInt32BE(20)];
+  if(raw.readUInt16BE(0)===0xffd8&&raw[2]===0xff){
+    for(let pos=2;pos+9<raw.length;){
+      if(raw[pos++]!==255)return null;
+      while(raw[pos]===255)pos++;
+      const mark=raw[pos++];
+      if(mark===0xda||mark===0xd9||pos+7>raw.length)break;
+      if(mark===1||mark>=0xd0&&mark<=0xd7)continue;
+      const len=raw.readUInt16BE(pos);
+      if(len<2||pos+len>raw.length)break;
+      if(len>=7&&mark>=0xc0&&mark<=0xcf&&![0xc4,0xc8,0xcc].includes(mark))
+        return [raw.readUInt16BE(pos+5),raw.readUInt16BE(pos+3)];
+      pos+=len;
+    }
+  }
+  if(raw.toString('ascii',0,4)==='RIFF'&&raw.toString('ascii',8,12)==='WEBP'){
+    const type=raw.toString('ascii',12,16);
+    if(type==='VP8X'&&raw.length>=30)return [raw.readUIntLE(24,3)+1,raw.readUIntLE(27,3)+1];
+    if(type==='VP8 '&&raw.length>=30)return [raw.readUInt16LE(26)&16383,raw.readUInt16LE(28)&16383];
+    if(type==='VP8L'&&raw.length>=25){
+      const dimensions=raw.readUInt32LE(21);
+      return [(dimensions&16383)+1,((dimensions>>>14)&16383)+1];
+    }
+  }
+  return null;
+}
+async function extract(name,buf,pictures,strict=false,local=false,send=null) {
   const warnings=new Set(), texts=[], images=[];
-  let chars=0,nbytes=0,pages=0;
+  let chars=0,nbytes=0,pages=0,imageCount=0,mediaIndex=0;
   const budget={left:48*MB,parts:0};
   const say=s=>warnings.add(s);
   function write(s){
@@ -89,27 +119,62 @@ async function extract(name,buf,pictures,strict=false) {
     if(left) texts.push(s.slice(0,left));
     chars+=s.length;
   }
-  function putCanvas(canvas,label){
-    const raw=canvas.toBuffer('image/jpeg',85);
-    if(raw.length>2*MB || (nbytes+=raw.length)>5*MB) return say('图像超限');
-    images.push({label, data:'data:image/jpeg;base64,'+raw.toString('base64')});
+  function full(){
+    if(imageCount<(local?80:6))return false;
+    say(local?'图片超限，已处理 80 张或分段，其余内容待核实':'在线识图每份材料最多 6 张，更多图片请用本机识别');
+    return true;
+  }
+  async function flush(){
+    if(!send||!images.length)return;
+    await send(images.splice(0));
+    nbytes=0;
+  }
+  async function putCanvas(canvas,label){
+    if(full())return;
+    let raw=canvas.toBuffer('image/jpeg',85);
+    if(local&&raw.length>2*MB)raw=canvas.toBuffer('image/jpeg',72);
+    if(local&&raw.length>2*MB)raw=canvas.toBuffer('image/jpeg',58);
+    if(raw.length>2*MB)return say(label+'识别副本超限，压缩后仍超过 2 MB，待核实');
+    if(send&&nbytes+raw.length>4*MB)await flush();
+    if(nbytes+raw.length>(local?28:5)*MB)
+      return say(local?'本机预览副本合计超限，超过 28 MB，待核实':'在线识图副本合计超限，超过 5 MB，请用本机识别');
+    nbytes+=raw.length;
+    imageCount++;
+    // Keep scanned pages near their source text even when later pages
+    // have text layers or scanner page numbers of their own.
+    const offset=local&&label.startsWith('PDF第')?texts.join('\n').length:undefined;
+    images.push({label,data:'data:image/jpeg;base64,'+raw.toString('base64'),...(offset!==undefined?{offset}:{})});
+    if(send&&images.length>=4)await flush();
   }
   async function image(raw,label){
     if(!pictures) return say('图片识别未开启');
-    if(images.length>=6 || raw.length>7*MB) return say('图片超限');
-    // Accept raster images only, always re-encode to discard metadata.
-    if(!(raw.subarray(0,3).equals(Buffer.from([255,216,255])) ||
-         raw.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')) ||
-         (raw.toString('ascii',0,4)==='RIFF' && raw.toString('ascii',8,12)==='WEBP'))) return say('图片格式不支持');
+    if(full())return;
+    if(raw.length>(local?16:7)*MB)
+      return say(label+(local?'大小超限，超过本机 16 MB 限制，待核实':'超过在线识图的 7 MB 限制，请用本机识别'));
+    const dims=imageSize(raw);
+    if(!dims)return say(label+'格式不支持或图片头无法读取');
+    if(!dims[0]||!dims[1]||dims[0]*dims[1]>28000000)
+      return say(label+'尺寸超限，空白尺寸或超过 2800 万像素，待核实');
     const {createCanvas,loadImage}=require('@napi-rs/canvas');
     const im=await loadImage(raw);
-    if(!im.width || !im.height || im.width*im.height>28000000) return say('图片尺寸超限');
-    const scale=Math.min(1,1800/Math.max(im.width,im.height));
-    const cv=createCanvas(Math.max(1,Math.round(im.width*scale)),Math.max(1,Math.round(im.height*scale)));
-    const ctx=cv.getContext('2d');
-    ctx.fillStyle='#ffffff';ctx.fillRect(0,0,cv.width,cv.height);
-    ctx.drawImage(im,0,0,cv.width,cv.height);
-    putCanvas(cv,label);
+    if(!im.width||!im.height||im.width*im.height>28000000)
+      return say(label+'解码尺寸超限，空白尺寸或超过 2800 万像素，待核实');
+    // Long screenshots keep their readable width. Use overlapping crops so
+    // a line cut by a page break is still available on the adjacent piece.
+    const tall=local&&im.height>2000&&im.height>1.9*im.width;
+    const scale=Math.min(1,1800/(tall?im.width:Math.max(im.width,im.height)));
+    const slice=tall?Math.floor(2000/scale):im.height;
+    const step=slice-Math.round(slice*.06);
+    for(let y=0,part=1;y<im.height;y+=step,part++){
+      if(full())break;
+      const height=Math.min(im.height-y,slice);
+      const cv=createCanvas(Math.max(1,Math.round(im.width*scale)),Math.max(1,Math.round(height*scale)));
+      const ctx=cv.getContext('2d');
+      ctx.fillStyle='#ffffff';ctx.fillRect(0,0,cv.width,cv.height);
+      ctx.drawImage(im,0,y,im.width,height,0,0,cv.width,cv.height);
+      await putCanvas(cv,tall?label+'第'+part+'段':label);
+      if(y+height>=im.height)break;
+    }
   }
   async function pdf(raw){
     const pdfjs=await import(require('node:url').pathToFileURL(require.resolve('pdfjs-dist/legacy/build/pdf.mjs')).href);
@@ -120,7 +185,7 @@ async function extract(name,buf,pictures,strict=false) {
     try {
       const doc=await task.promise;
       for(let i=1;i<=doc.numPages;i++){
-        if(++pages>40){say('PDF超出40页');break;}
+        if(++pages>40){say('PDF 页数超限，已处理前 40 页，其余页待核实');break;}
         const page=await doc.getPage(i);
         const txt=(await page.getTextContent()).items.map(v=>(v.str||'')+(v.hasEOL?'\n':'')).join('');
         if(txt.trim()) write('第'+i+'页\n'+txt);
@@ -129,13 +194,12 @@ async function extract(name,buf,pictures,strict=false) {
         const textLayer=txt.replace(/[\s\uFFFD\uE000-\uF8FF]/g,'');
         if(textLayer.length<30||pictures&&!/[\u3400-\u9fff]/.test(textLayer)&&textLayer.length<240){
           if(!pictures) say('扫描页识别未开启');
-          else if(images.length>=6) say('图片超限');
-          else {
+          else if(!full()){
             const full=page.getViewport({scale:1});
             const viewport=page.getViewport({scale:Math.min(3,1800/Math.max(full.width,full.height))});
             const cv=require('@napi-rs/canvas').createCanvas(Math.max(1,Math.ceil(viewport.width)),Math.max(1,Math.ceil(viewport.height)));
             await page.render({canvasContext:cv.getContext('2d'),viewport}).promise;
-            putCanvas(cv,'PDF第'+i+'页');
+            await putCanvas(cv,'PDF第'+i+'页');
           }
         }
         page.cleanup();
@@ -190,7 +254,7 @@ async function extract(name,buf,pictures,strict=false) {
     for(const [part,b] of parts){
       if(part==='xl/sharedStrings.xml') continue;
       if(part.includes('/media/')){
-        if(b.length>20000) await image(b,'文档嵌图');
+        if(b.length>20000) await image(b,local?'文档嵌图'+(++mediaIndex):'文档嵌图');
         continue;
       }
       const xml=b.toString('utf8');
@@ -199,26 +263,48 @@ async function extract(name,buf,pictures,strict=false) {
     }
   }
   await one(name,buf);
-  return {text:texts.join('\n'),images,warnings:[...warnings]};
+  await flush();
+  return {text:texts.join('\n'),images,warnings:[...warnings],...(local?{imageCount}:{})};
 }
 if(!isMainThread && workerData?.kind==='contest.extract'){
   const d=workerData;
-  extract(d.name,Buffer.from(d.bytes),d.pictures,d.strict).then(result=>parentPort.postMessage(result))
+  // The parent must finish OCR before we render the next batch. This keeps
+  // 40-page PDFs bounded and never makes OCR images available to the API.
+  const send=d.local&&d.stream?images=>new Promise(resolve=>{
+    parentPort.once('message',resolve);
+    parentPort.postMessage({batch:images});
+  }):null;
+  extract(d.name,Buffer.from(d.bytes),d.pictures,d.strict,d.local,send).then(result=>parentPort.postMessage(result))
     .catch(err=>{if(process.env.CONTEST_TEST==='1')console.error(err.stack);parentPort.postMessage({text:'',images:[],warnings:['无法解析，可能已加密、损坏或超出限制']})});
 }
-function readFile(name,bytes,pictures,strict=false){
+function readFile(name,bytes,pictures,strict=false,options={}){
+  const local=options?.local===true,stream=local&&typeof options.onBatch==='function';
   return new Promise((resolve,reject)=>{
-    const w=new Worker(__filename,{workerData:{kind:'contest.extract',name,bytes,pictures,strict},
+    const w=new Worker(__filename,{workerData:{kind:'contest.extract',name,bytes,pictures,strict,local,stream},
       resourceLimits:{maxOldGenerationSizeMb:256,maxYoungGenerationSizeMb:32}});
-    const timer=setTimeout(()=>done(null),45000);
-    let finished=false;
-    function done(result){
+    let finished=false,timer;
+    function watch(ms){
+      clearTimeout(timer);
+      timer=setTimeout(()=>done(null),ms);
+    }
+    watch(45000);
+    function done(result,error){
       if(finished) return;
       finished=true; clearTimeout(timer);
       w.terminate().catch(()=>{});
-      if(result) resolve(result); else reject(new Error('文件读取失败或超时'));
+      if(result) resolve(result); else reject(error||new Error('文件读取失败或超时'));
     }
-    w.once('message',done);
+    w.on('message',async msg=>{
+      if(finished)return;
+      if(!stream||!msg.batch)return done(msg);
+      watch(540000);
+      try{
+        await options.onBatch(msg.batch);
+        if(finished)return;
+        watch(45000);
+        w.postMessage(true);
+      }catch(error){done(null,error)}
+    });
     w.once('error',()=>done(null));
     w.once('exit',()=>done(null));
   });
@@ -435,7 +521,7 @@ class Analyzer {
       chars-=doc.length;
       let hasImage=false;
       for(const im of parsed.images){
-        if(vision.length>=16 || visual+im.data.length>8*MB){warn('本次识图数量或体积超限');break;}
+        if(vision.length>=16 || visual+im.data.length>8*MB){warn(label+'在线识图超限，每次最多 8 张且编码合计不超过 8 MB');break;}
         visual+=im.data.length;
         vision.push({type:'text',text:'fileIndex='+i+' '+im.label},{type:'image_url',image_url:{url:im.data}});
         hasImage=true;
