@@ -28,7 +28,7 @@ function dateAndTime(text){
  if(!Number.isFinite(ms)||new Date(ms).toISOString().slice(0,10)!==day)return null
  return {day,time:m[4]+':'+m[5]}
 }
-async function redStrip(bytes){
+async function redStrip(bytes,zoom=0){
  const {loadImage,createCanvas}=require('@napi-rs/canvas')
  const im=await loadImage(bytes),w=im.width,h=im.height
  if(w<40||w>650||h<6||h>64)return null
@@ -66,12 +66,25 @@ async function redStrip(bytes){
  if(spans.length!==1)return null
  ctx.putImageData(pix,0,0)
  const {left,right,top,bottom}=spans[0],sw=right-left,sh=bottom-top
- const scale=Math.min(6,Math.max(3,Math.round(70/sh)))
+ const scale=zoom||Math.min(4,Math.max(3,Math.round(60/sh)))
  const out=createCanvas(sw*scale+48,sh*scale+48),dest=out.getContext('2d')
  dest.fillStyle='white';dest.fillRect(0,0,out.width,out.height)
  dest.imageSmoothingQuality='high'
  dest.drawImage(c,left,top,sw,sh,24,24,sw*scale,sh*scale)
  return out.toBuffer('image/png')
+}
+// Tiny punctuation can be lost at one scale. Require a complete calendar
+// date and clock on one pass; never fill in missing digits from the filter.
+async function readDigits(raw,strip){
+ let value=dateAndTime(await digits(strip))
+ if(value)return value
+ for(const zoom of [3,5]){
+  const next=await redStrip(raw,zoom)
+  if(!next||next.equals(strip))continue
+  value=dateAndTime(await digits(next))
+  if(value)return value
+ }
+ return null
 }
 // Serialized into the same frame as the confirmed message list.
 function probeHeaders(root){
@@ -79,7 +92,7 @@ function probeHeaders(root){
  const ignore='button,nav,footer,form,input,a,textarea,[contenteditable=true],[hidden],[inert],[aria-hidden=true],[role=dialog],.bubble,.msg-text,.chat-text,.message-text,.file-card,.attachment,blockquote,.quote,[class*="quote" i],[class*="bubble" i],[class*="avatar" i],[class*="emoji" i],[data-filename],[data-file-name],.forward-message'
  const typed='[data-message-id],[data-msg-id],[data-msgid],[data-message-time],.msg-item,.message-item,.chat-item,.message-row,.msg-row,article,[role=listitem],.incoming,.outgoing,.received,.message-left,.message-right'
  const seen=new Set()
- for(const n of root.querySelectorAll('canvas,svg,span,i,b,time,em,small,font,div,p,label,header,strong')){
+ for(const n of root.querySelectorAll('canvas,svg,img,span,i,b,time,em,small,font,div,p,label,header,strong')){
   if(n.childElementCount>3||n.closest(ignore)||n.querySelector('img,button,input,video,a,canvas,iframe,svg')||n.parentElement?.closest('svg'))continue
   const q=n.getBoundingClientRect()
   if(q.width<42||q.width>565||q.height<7||q.height>38||q.left<Math.max(0,area.left)-1||q.right>Math.min(win.innerWidth,area.right)+1||
@@ -89,7 +102,8 @@ function probeHeaders(root){
   if(text.length>115||/截止|截至|报送|交稿|报价|金额|[¥￥]|参赛|通知|报名|支付|付款|文件|下载|提交|要求|导出/.test(text))continue
   const color=win.getComputedStyle(n).color.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/)
   const red=color&&+color[1]>=140&&color[1]-color[2]>55&&color[1]-color[3]>50
-  if(!red&&!n.matches('canvas,svg,time')&&!/time|stamp|date|sender|nickname|msg-head/i.test(String(n.className||''))&&!/[:：]\d\d/.test(text))continue
+  if(n.matches('img')&&!/time|stamp|date/i.test(String(n.className||'')))continue
+  if(!red&&!n.matches('canvas,svg,img,time')&&!/time|stamp|date|sender|nickname|msg-head/i.test(String(n.className||''))&&!/[:：]\d\d/.test(text))continue
   const header=n.closest('header,.head,.meta,.sender,[class*="header" i],[class*="msg-head" i],[class*="sender" i],[class*="nickname" i],[class*="msg-info" i]')
   let row=n.closest(typed)
   if(!row&&header&&root.contains(header)&&header.parentElement!==root)row=header.parentElement
@@ -98,6 +112,7 @@ function probeHeaders(root){
    if(rect.height>Math.max(600,area.height))break
    if(rect.height>q.height+12&&a.childElementCount>=2&&a.parentElement.childElementCount>=2&&a.querySelector('img,.bubble,canvas,.msg-text,.message-text')){row=a;break}
   }
+  if(n.matches('img')&&(!header||!row?.contains(header)))continue
   if(!row||row===root||!root.contains(row)||row===n||seen.has(row))continue
   const r=row.getBoundingClientRect()
   if(q.top-r.top>46||q.top<r.top-2||r.bottom<q.bottom+4||row.querySelectorAll(typed).length>1)continue
@@ -105,7 +120,7 @@ function probeHeaders(root){
   if(!front||!n.contains(front)&&!(front.contains(n)&&row.contains(front)))continue
   if(!(header&&row.contains(header))&&!/time|stamp|date/i.test(String(n.className||''))&&
      !n.matches('time')&&!(n.parentElement!==row&&n.parentElement.getBoundingClientRect().height<45&&n.parentElement.childElementCount>=2))continue
-  if(!red&&!n.matches('canvas,svg,time')&&text&&!/[:：]\d\d/.test(text))continue
+  if(!red&&!n.matches('canvas,svg,img,time')&&text&&!/[:：]\d\d/.test(text))continue
   seen.add(row)
   slots.push({node:n,row,x:q.left-area.left,y:q.top-area.top,w:q.width,h:q.height,body:row.innerText,top:r.top})
   if(slots.length>=18)break
@@ -144,7 +159,7 @@ async function scanClock(chat,page,cache=new Map(),gate=async()=>{}){
    const key=require('node:crypto').createHash('sha256').update(strip).digest('hex')
    if(!cache.has(key)){
     if(cache.size>100)cache.clear()
-    cache.set(key,dateAndTime(await digits(strip)))
+    cache.set(key,await readDigits(raw,strip))
    }
    const stamp=cache.get(key)
    if(stamp){

@@ -417,7 +417,16 @@ async function walkScreens(b,initial,refresh,capture,lease){
    if(tail.atBottom&&state.sig===tail.sig){
     if(scope&&!readDay){
      log(dates()+'，'+movement()+'，未读取其他日期的资料')
-     const hint=earliest&&(scope.date<earliest||scope.date>latest)?'请核对所选日期':report()+'，窗口高 '+Math.round(state.height)+' 像素，'+movement()
+     const diag=await chat.evaluate(el=>{
+      const raw=(el.innerText||'').normalize('NFKC')
+      const stamps=(raw.match(/(?:\d{2,4}[-./年]\d{1,2}[-./月]\d{1,2}日?|今天|昨天)\s*\d{1,2}:\d{2}/g)||[]).length
+      const pics=el.querySelectorAll('canvas,img').length
+      const frames=el.querySelectorAll('iframe').length
+      const nested=[...el.querySelectorAll('*')].filter(n=>n.shadowRoot).length
+      return '时间字样 '+stamps+' 处，图像元素 '+pics+' 处，内嵌区域 '+frames+'/'+nested
+     },undefined,{timeout:1300}).catch(()=>'消息区正在更新')
+     log('自动检查结果。'+diag+'，'+report())
+     const hint=earliest&&(scope.date<earliest||scope.date>latest)?'请核对所选日期':report()+'，'+diag+'，'+movement()
      historyFail('无法核实 '+scope.date+' 的聊天时间，'+dates()+'，'+hint+'，未读取其他日期的资料')
     }
     log(scope?'已核对 '+scope.date+' 的聊天 '+windows+' 段，实际上翻 '+up+' 次':'已核对到对话末尾，共查看 '+windows+' 段')
