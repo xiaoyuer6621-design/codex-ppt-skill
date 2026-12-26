@@ -86,10 +86,79 @@ async function route(b,row){
  if(!b.c?.simple||!b.scope?.date)return null
  const hit=await row.evaluate(area,paths.get(b)||'',{timeout:1450}).catch(()=>null)
  if(!hit)return null
+ if(!hit.css&&paths.has(b)){
+  const css=paths.get(b)
+  const valid=await row.evaluate((el,{css,diag})=>{
+   const n=el.ownerDocument.querySelector(css)
+   if(!n||!n.isConnected||n.contains(el)||el.contains(n)||n.closest('[inert],[hidden],nav,dialog,[role=dialog],form,input,textarea,[contenteditable=true]'))return false
+   const r=n.getBoundingClientRect(),start=diag.bar||diag.head+40
+   return !!(diag.bar||diag.head)&&r.width>(diag.W-diag.right)*.51&&r.left>=diag.right-84&&r.top>=start-90&&r.height>(diag.H-start)*.28&&n.scrollHeight-n.clientHeight>1
+  },{css,diag:hit.diag},{timeout:900}).catch(()=>false)
+  if(valid)hit.css=css
+ }
  if(!hit.css)return {hit}
  const panel=b.root().locator(hit.css)
  if(await panel.count().catch(()=>0)!==1||!await panel.isVisible().catch(()=>false))return {hit}
  return {hit,panel,selector:hit.css}
+}
+// When detection produces no usable scroller, observe just the scroll event
+// below the live toolbar. A wrapper with an atypical tag or a custom scroll
+// handler can still identify itself by moving. Never click or read messages here.
+async function physical(b,row,hit,log){
+ const {W,H,right,bar,head}=hit.diag
+ if(!bar&&!head||W-right<192)return null
+ const box=await row.boundingBox({timeout:850}).catch(()=>null)
+ if(!box)return null
+ const probe=await row.evaluateHandle((el,{W,H,right,bar,head})=>{
+  const doc=el.ownerDocument,r=el.getBoundingClientRect(),start=bar||head+40
+  const bad='dialog,[role=dialog],[role=menu],nav,input,textarea,button,select,video,a[href],[contenteditable=true],[aria-modal=true]'
+  for(const x of [.93,.82,.66,.51,.36])for(const y of [.59,.41,.74]){
+   const X=right+(W-right)*x,Y=start+(H-start)*y,t=doc.elementFromPoint(X,Y)
+   if(!t||t.closest(bad)||el.contains(t)||t.contains(el))continue
+   const fr=t.closest('iframe')
+   if(fr&&fr.getBoundingClientRect().width<(W-right)*.54)continue
+   const state={x:X-r.x,y:Y-r.y}
+   const observe=e=>{
+    const n=e.target
+    if(!n?.isConnected||n.nodeType!==1||n.contains(el)||el.contains(n)||n.closest(bad)||n===doc.body||n===doc.documentElement)return
+    const q=n.getBoundingClientRect()
+    if(q.width<(W-right)*.52||q.height<(H-start)*.29||q.left<right-84||q.top<start-90||q.right<right+(W-right)*.6||q.bottom<Y-3||q.top>Y+3||q.left>X+4||q.right<X-4)return
+    if(!n.contains(doc.elementFromPoint(X,Y)))return
+    const steps=[]
+    for(let a=n;a&&a!==doc.documentElement;a=a.parentElement){
+     let i=1
+     for(let p=a.previousElementSibling;p;p=p.previousElementSibling)if(p.localName===a.localName)i++
+     steps.unshift(a.localName+':nth-of-type('+i+')')
+    }
+    state.result={css:'html > '+steps.join(' > '),width:Math.round(q.width),height:Math.round(q.height)}
+   }
+   state.stop=()=>doc.removeEventListener('scroll',observe,true)
+   doc.addEventListener('scroll',observe,{capture:true,passive:true})
+   setTimeout(state.stop,1800)
+   return state
+  }
+  return null
+ },hit.diag).catch(()=>null)
+ if(!probe)return null
+ try{
+  const p=await probe.evaluate(s=>s&&[s.x,s.y])
+  if(!p)return null
+  await b.gate()
+  log('正在消息栏下方靠右试滚，等待滚动区域响应')
+  await b.p.mouse.move(box.x+p[0],box.y+p[1])
+  await b.p.mouse.wheel(0,-215)
+  await delay(520)
+  await b.gate()
+  const out=await probe.evaluate(s=>s.result||null)
+  if(out){
+   log('已确认右侧滚动区域 '+out.width+'×'+out.height+'，正在复核聊天标题')
+   paths.set(b,out.css)
+  }else log('暂未检测到右侧滚动，正在核对内嵌消息区')
+  return out
+ }finally{
+  await probe.evaluate(s=>s?.stop?.()).catch(()=>{})
+  await probe.dispose().catch(()=>{})
+ }
 }
 async function measure(b,row){
  if(!b.p?.mouse||!b.c?.simple||!b.scope?.date)return
@@ -100,6 +169,7 @@ async function measure(b,row){
  const log=s=>b.log((b.label?b.label+' · ':'')+s)
  b.positionInfo=metrics(hit)
  if(!panel){
+  if(await physical(b,row,hit,log))return
   if(b.keepCurrent||!b.noLaneLogged){log('核对右侧位置。'+b.positionInfo);b.noLaneLogged=true}
   return
  }
@@ -111,7 +181,7 @@ async function measure(b,row){
   if(!t||!n.contains(t)||t.closest('a[href],input,button,textarea,video,iframe,dialog,[role=dialog],[role=button],[contenteditable=true]'))return false
   return Math.abs(n.scrollTop)
  },hit.point).catch(()=>false)
- if(where===false)return
+ if(where===false)return physical(b,row,hit,log)
  await b.gate()
  const distance=Math.min(265,Math.max(80,Math.floor(hit.h*.34)))
  if(b.showWindow)await panel.evaluate(n=>{n.animate?.([{outline:'3px solid #136cee',outlineOffset:'-4px'},{outline:'3px solid #136cee',outlineOffset:'-4px'},{outline:'3px solid transparent',outlineOffset:'-4px'}],{duration:3300})}).catch(()=>{})

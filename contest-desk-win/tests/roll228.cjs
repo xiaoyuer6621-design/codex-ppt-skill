@@ -78,6 +78,23 @@ async function run(){
    assert.ok(!rec.warnings.some(w=>w.includes('聊天内容为空')))
   }
   assert.equal(await p.evaluate(()=>window.s.unsafe),0)
+  // An unusual semantic scroll container is only revealed by a real scroll event.
+  await p.evaluate(()=>{
+   const old=document.querySelector('#feed')
+   const n=document.createElement('article')
+   n.id='feed'
+   old.replaceWith(n)
+   n.innerHTML='<div style="height:2400px"></div>'
+   n.scrollTop=n.scrollHeight
+  })
+  const roll=require('../rolling.js'),row=p.locator('.row').nth(1)
+  roll.reset(b)
+  assert.ok(!(await roll.route(b,row)).panel)
+  await roll.measure(b,row)
+  assert.ok(roll.tracked(b),JSON.stringify(logs.slice(-4)))
+  assert.equal(await (await roll.route(b,row)).panel.getAttribute('id'),'feed')
+  assert.equal(await p.locator('#clients').evaluate(n=>n.scrollTop),0)
+  console.log('PASS fallback identifies an unclassified viewport by the scroll event on the right')
   console.log('PASS wheel before clocks exist, lazy replacement, left-only selected date PDF, no outgoing or old attachment clicks, no employee-only false error')
  }finally{await br.close()}
 }
