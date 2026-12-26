@@ -78,7 +78,8 @@ async function inspectPictures(chat,request){
   const keyPart=src.length>1500?src.length+'-'+src.slice(0,110)+'-'+src.slice(-100):src
   const holder=n.closest('[data-msg-id],[data-message-id],[data-msgid]')
   const owner=holder&&(holder.dataset.msgId||holder.dataset.messageId||holder.dataset.msgid)||''
-  const pos=Math.round((r.top-bounds.top+chat.scrollTop)/3)
+  // The document root's rectangle already moves with the viewport.
+  const pos=Math.round((r.top-bounds.top+(chat===d.scrollingElement?0:chat.scrollTop))/3)
   const key=[kind,owner,pos,keyPart].join('|')
   if(!request){
    items.push({kind,index:j,src,key,near,center:onScreen((r.top+r.bottom)/2),width:Math.round(r.width),height:Math.round(r.height)})

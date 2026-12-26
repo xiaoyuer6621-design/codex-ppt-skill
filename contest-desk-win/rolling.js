@@ -179,6 +179,7 @@ async function measure(b,row){
   if(panel)b.survey=null
  }
  if(!panel){
+  if(b.geometry?.大框?.[0]&&b.geometry.命中?.every(k=>k===2))return
   if(await physical(b,row,hit,log))return
   if(b.keepCurrent||!b.noLaneLogged){log('核对右侧位置。'+b.positionInfo);b.noLaneLogged=true}
   return
@@ -222,6 +223,6 @@ async function measure(b,row){
  }
  b.positionInfo+='，右区 '+hit.w+'×'+hit.h+'，上翻 '+(moved?.delta||0)
 }
-function reset(b){paths.delete(b);b.positionInfo='';b.survey=null;b.geometry=null;b.mouseScale=null}
+function reset(b){paths.delete(b);b.positionInfo='';b.survey=null;b.geometry=null;b.mouseScale=null;b.frameLog=false}
 function tracked(b){return paths.has(b)||!!b.survey}
 module.exports={route,measure,reset,tracked}

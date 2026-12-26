@@ -197,6 +197,10 @@ async function currentChat(b,target){
    if(measured){
     const lane=await rolling.route(b,target).catch(()=>null)
     if(lane?.panel)return lane.panel
+    if(b.geometry?.大框?.[0]&&b.geometry.命中?.every(k=>k===2)){
+     b.panelIssue=require('./embedded.js').problem(b)||'正在等待内嵌聊天区'
+     return null
+    }
    }
    const actual=await messageViewport(b,target).catch(()=>null)
    if(actual)return actual.panel
@@ -255,7 +259,7 @@ async function snapshot(chat,target,old,b){
    identity=await parent.evaluate(observe,row,ttl)
    if(!identity?.identified||identity.conflict||identity.problem){b.panelIssue=identity?.problem||'嵌入聊天的标题与当前客户不一致';return null}
   }
-  const data=await chat.evaluate(observe,parent?{...row,left:-60,right:0,embedded:true}:row,ttl)
+  const data=await chat.evaluate(observe,parent?{...row,others:[],other:false,otherExplicit:false,left:-60,right:0,embedded:true}:row,ttl)
   if(parent&&data&&!data.problem){
    data.identified=identity.identified&&!data.conflict
    data.hasTitle=true
@@ -442,6 +446,7 @@ async function readCurrent(b){
      await b.gate()
     }
     const panel=await currentChat(b,rows.nth(first.i))
+    if(!panel&&b.geometry?.内页?.[3]===13)throw Error(require('./embedded.js').problem(b))
     for(const o of candidates){
      const row=rows.nth(o.i)
      const s=await snapshot(panel,row,null,b)

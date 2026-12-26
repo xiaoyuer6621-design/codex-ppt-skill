@@ -111,7 +111,19 @@ const until=d=>new Date(d+'T'+cfg.time+':00+08:00').getTime()
 // Preserve old queued work. It may not take over the foreground window
 // after a single read, even if the read failed. A new scheduled occurrence
 // releases the window, as does explicitly running a batch or closing it.
-let focusedSince=0
+let focusedSince=0,frameOffer=null
+// Pair a visible, user-confirmed conversation host only with this workstation's
+// selected HTTPS site and its containing document. Store only hashed bindings.
+const grantKey=pair=>'pane-ok|'+protectID(JSON.stringify([pair.main,pair.owner,pair.child]))
+function frameStatus(){
+ if(!frameOffer||frameOffer.run!==run||run.active||!run.failed||frameOffer.expiry<Date.now()||
+   !browser?.p||browser.p.isClosed()||frameOffer.p!==browser.p)return null
+ try{
+  if(new URL(browser.p.url()).origin!==frameOffer.pair.main)return null
+  if(!browser.p.frames().some(f=>{try{return new URL(f.url()).origin===frameOffer.pair.child}catch{return false}}))return null
+  return {host:new URL(frameOffer.pair.child).host,nonce:frameOffer.nonce}
+ }catch{return null}
+}
 function holdBatch(){
  if(!focusedSince||!browser?.p||browser.p.isClosed())return false
  if(!cfg.auto)return true
@@ -120,7 +132,7 @@ function holdBatch(){
 }
 function status(){
  const next=until(today())>Date.now()?today():offset(today(),1)
- return {run,logs,preview,holdBatch:holdBatch(),open:!!browser?.p&&!browser.p.isClosed(),today:today(),cloud:cfg.cloud,reports:db.get('reports',[]).slice(0,40),auto:cfg.auto,time:cfg.time,next:cfg.auto?next+' '+cfg.time:'定时未开启',yesterday:offset(today(),-1),pending:db.get('queue',[]),busy:lock}
+ return {run,logs,preview,frameOffer:frameStatus(),holdBatch:holdBatch(),open:!!browser?.p&&!browser.p.isClosed(),today:today(),cloud:cfg.cloud,reports:db.get('reports',[]).slice(0,40),auto:cfg.auto,time:cfg.time,next:cfg.auto?next+' '+cfg.time:'定时未开启',yesterday:offset(today(),-1),pending:db.get('queue',[]),busy:lock}
 }
 async function retry(fn,label){
  for(let i=0;;i++){
@@ -139,7 +151,7 @@ function saveReport(outcome){
 // labels, selectors, timestamps, URLs or message fragments are passed through.
 function geometryText(source){
  if(!source||typeof source!=='object'||Array.isArray(source))return ''
- const shape={窗口:2,客户栏:2,标题:0,消息栏:0,滚动候选:0,内嵌:0,命中:3,大框:3,滚动区:5,时间:2,滚动距离:0,缩放:0,路径:0,遮挡:0,页面:2}
+ const shape={窗口:2,客户栏:2,标题:0,消息栏:0,滚动候选:0,内嵌:0,命中:3,大框:3,滚动区:5,时间:2,滚动距离:0,缩放:0,路径:0,遮挡:0,页面:2,内页:4,内区:5}
  const summary=[]
  for(const [field,count] of Object.entries(shape)){
   if(!Object.hasOwn(source,field))continue
@@ -153,7 +165,7 @@ function geometryText(source){
   }
   if(values.length===parts.length)summary.push(field+' '+values.join(field==='窗口'||field==='页面'?'×':','))
  }
- return summary.length?'助手 2.2.9 · '+summary.join(' · '):''
+ return summary.length?'助手 2.3.0 · '+summary.join(' · '):''
 }
 const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|'+cfg.mainSheet+'|'+cfg.url.split('?')[0])+d
 function verifiedFiles(answer,rec){
@@ -171,6 +183,7 @@ async function execute(date,kind,manual=true){
  const trial=kind==='preview',quick=kind==='switchCheck',dry=quick||kind==='scan'||kind==='preview',small=dry||selected||kind==='single'
  const focused=selected||trial
  const mode=selected?'仅当前客户':trial?'试读当前客户':quick?'试翻 3 位':small?'首位客户':manual?'全部客户':'定时收集全部客户'
+ frameOffer=null
  if(focused)focusedSince=Date.now()
  logs=[]
  run={active:true,paused:false,stop:false,date,mode,startedDay:today(),phase:quick?'试翻中':dry?'试读中':'正在查看会话',...emptyStats()}
@@ -205,6 +218,14 @@ async function execute(date,kind,manual=true){
    if(!manual&&browser?.afterTrial)await close()
    const b=session(),unique=new Set()
    const owner=run
+   b.frameAccess=pair=>{
+    if(owner!==run||!run.active||run.stop)return false
+    if(db.get(grantKey(pair),false)===true)return true
+    if(focused&&manual&&(!frameOffer||grantKey(frameOffer.pair)!==grantKey(pair))){
+     frameOffer={pair,run:owner,p:b.p,nonce:crypto.randomBytes(16).toString('hex'),expiry:Date.now()+15*60000}
+    }
+    return false
+   }
    b.onGeometry=source=>{
     if(owner!==run||!owner.active)return
     const text=geometryText(source)
@@ -230,7 +251,7 @@ async function execute(date,kind,manual=true){
     if(quick){run.seen++;run.finished++;note(customerLabel,readTime||'请核对详细记录');continue}
     if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified229|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified230|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
@@ -272,7 +293,7 @@ async function execute(date,kind,manual=true){
     try{
      run.phase='核对比赛文件'
      log(customerLabel+'，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v229|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     const cacheKey='ai|v230|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
      let answer=engine.get(cacheKey,null)
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
@@ -396,6 +417,21 @@ async function command(p){
  try{
    run.stop=false;run.paused=false
    switch(op){
+    case 'confirmFrame':{
+     const request=frameStatus()
+     if(!request||request.nonce!==p.nonce)fail('会话页面已改变，请重新试读当前客户')
+     const date=run.date
+     if(!isDate(date)||date>today())fail('请选择有效的聊天日期')
+     db.set(grantKey(frameOffer.pair),true)
+     frameOffer=null
+     current=execute(date,'preview').finally(()=>current=null)
+     return '已在本机确认这个聊天来源。正在重新试读，不上传。'
+    }
+    case 'forgetFrames':{
+     sql.prepare("DELETE FROM kv WHERE k LIKE 'pane-ok|%'").run()
+     frameOffer=null
+     return '已清除本机手动确认的内页来源。'
+    }
     case 'save':
      if(browser&&(p.data.url!=null&&p.data.url!==cfg.url||p.data.browser&&p.data.browser!==cfg.browser))await close()
      const result=persist(p.data)
@@ -551,7 +587,7 @@ server.listen(0,'127.0.0.1',async()=>{
    assert.ok(await p.locator('#tryCurrent').isVisible())
    assert.equal(await p.locator('#customerStatus').count(),1)
    const measurements=geometryText({窗口:[1440,880],客户栏:[410,612],内嵌:4,命中:[2,7,3],滚动区:[612,110,795,680,920],时间:[5,4],标题:'示例联系人',页面:[1,'https://example.invalid/'],滚动距离:12345678901,日志:'合成正文'})
-   assert.equal(measurements,'助手 2.2.9 · 窗口 1440×880 · 客户栏 410,612 · 内嵌 4 · 命中 2,7,3 · 滚动区 612,110,795,680,920 · 时间 5,4')
+   assert.equal(measurements,'助手 2.3.0 · 窗口 1440×880 · 客户栏 410,612 · 内嵌 4 · 命中 2,7,3 · 滚动区 612,110,795,680,920 · 时间 5,4')
    assert.equal(geometryText('包含潜在敏感内容的原始日志'),'')
    const copied=await p.evaluate(async geometry=>{
     let value=''
@@ -567,6 +603,9 @@ server.listen(0,'127.0.0.1',async()=>{
     return {hidden,shown,value}
    },measurements)
    assert.deepEqual(copied,{hidden:true,shown:true,value:measurements})
+   assert.equal((await api({op:'confirmFrame',nonce:'not-a-valid-confirmation'})).error?.includes('页面已改变'),true)
+   assert.equal(await p.locator('#trustPane').isVisible(),false)
+   assert.ok(geometryText({内页:[1,1,2,0],内区:[2,3,1,4,110],网址:'private'}).endsWith('内页 1,1,2,0 · 内区 2,3,1,4,110'))
    assert.equal((await api({op:'settings'})).value.cfg.historyWait,8)
    assert.deepEqual(err,[])
    await ctx.close()

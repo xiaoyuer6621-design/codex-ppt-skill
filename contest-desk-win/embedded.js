@@ -4,7 +4,9 @@
 const issued=new WeakMap()
 const observed=new WeakSet(),versions=new WeakMap()
 const timeout={timeout:950}
-function visibleFrames(row,inside){
+const innerFeed=require('./inner-feed.js')
+function visibleFrames(row,options){
+ const {inside,survey}=options
  const d=row.ownerDocument,w=d.defaultView,W=w.innerWidth,H=w.innerHeight
  const frames=d.querySelectorAll('iframe')
  if(!frames.length)return []
@@ -21,11 +23,13 @@ function visibleFrames(row,inside){
  })
  if(!region.length)return []
  let start=0
- if(!inside){
+ if(!inside&&survey?.head&&survey?.bar&&survey.W===W&&survey.H===H&&Math.abs(edge-survey.right)<70){
+  start=survey.bar
+ }else if(!inside){
   const tabs=[]
-  for(const n of d.querySelectorAll('button,span,li,label,a,b,em,div,[role=tab]')){
+  for(const n of d.querySelectorAll('button,span,li,label,a,b,em,div,section,[role=tab]')){
    const t=n.textContent
-   if(!t||t.length>16)continue
+   if(!t||t.length>245)continue
    const s=t.replace(/[\s\u200b-\u200f]/g,'')
    if(!/^(消息|文件|图片|语音|视频|音视频通话)$/.test(s))continue
    const q=rect(n)
@@ -127,14 +131,31 @@ function firstParty(url,site){
   if(f.protocol!=='https:'||p.protocol!=='https:'||p.port!==f.port)return false
   // No general eTLD guessing. Accept a direct child of the current site,
   // or sibling application hosts of the vendor's known parent domain.
-  const family=h=>h==='zmwk.cn'||h.endsWith('.zmwk.cn')
-  return f.hostname.endsWith('.'+p.hostname)||family(f.hostname)&&family(p.hostname)
+  const vendor=h=>['zmwk.cn','xiaokefu.com.cn'].some(domain=>h===domain||h.endsWith('.'+domain))
+  const wecom=h=>h==='work.weixin.qq.com'||h.endsWith('.work.weixin.qq.com')
+  return f.hostname.endsWith('.'+p.hostname)||vendor(p.hostname)&&(vendor(f.hostname)||wecom(f.hostname))
  }catch{return false}
 }
-async function discover(root,item,site,chain){
- if(chain.length>=3)return null
- const paths=await item.evaluate(visibleFrames,chain.length>0,timeout)
- if(paths.length!==1)return null
+// A different HTTPS host can be bound locally by the user. Never grant
+// permission from an iframe URL parameter, a path, or a document's contents.
+function externalPair(frame,site){
+ try{
+  const child=new URL(frame.url()),owner=new URL(site),top=new URL(frame.page().url())
+  const ordinary=u=>u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&u.hostname.length<160&&
+   /^[a-z0-9.-]+\.[a-z]{2,24}$/i.test(u.hostname)&&!/(?:^|\.)(?:internal|local|localhost|test)$/i.test(u.hostname)
+  if(!ordinary(owner)||!ordinary(child)||!ordinary(top))return null
+  if(/(?:^|[\/._-])(?:oauth|account|checkout|login|payment|sso|auth|captcha)(?:[\/._-]|$)/i.test(child.pathname))return null
+  return {main:top.origin,owner:owner.origin,child:child.origin}
+ }catch{return null}
+}
+async function discover(b,root,item,site,chain,survey){
+ const geometry=b.geometry||{},depth=chain.length+1
+ const state=(code,source=0,num=1)=>{geometry.内页=[depth,num,source,code]}
+ if(depth>3){state(19);return null}
+ state(10,0,0)
+ const paths=await item.evaluate(visibleFrames,{inside:!!chain.length,survey},timeout)
+ if(paths.length!==1){state(11,0,paths.length);return null}
+ state(12)
  const css=paths[0],host=root.locator(css)
  if(await host.count()!==1)return null
  const handle=await host.elementHandle(timeout)
@@ -144,20 +165,45 @@ async function discover(root,item,site,chain){
   frame=await handle.contentFrame()
   if(!site)site=await handle.evaluate(n=>n.ownerDocument.location.origin)
  }finally{await handle.dispose()}
- if(!frame||frame.isDetached()||!firstParty(frame.url(),site))return null
- const page=frame.page()
+ if(!frame||frame.isDetached())return null
+ const original=frame.url(),page=frame.page()
+ let source=1
+ if(!firstParty(original,site)){
+  const pair=externalPair(frame,site)
+  if(!pair){state(13,4);return null}
+  if(!b.frameAccess?.(pair)){state(13,3);return null}
+  source=2
+ }
  if(!observed.has(page)){
   observed.add(page)
   page.on('framenavigated',f=>versions.set(f,(versions.get(f)||0)+1))
  }
- const marker={host,frame,css,url:frame.url(),revision:versions.get(frame)||0}
+ const marker={host,frame,css,url:original,revision:versions.get(frame)||0}
  const next=[...chain,marker],body=frame.locator('body')
- const selector=await body.evaluate(messageBody,null,timeout)
- if(!selector)return discover(frame,body,site,next)
- const panel=frame.locator(selector)
- if(await panel.count()!==1||!await panel.isVisible())return null
+ state(14,source)
+ const detail=await body.evaluate(innerFeed,null,{timeout:1800})
+ if(frame.url()!==original||marker.revision!==(versions.get(frame)||0)){state(18,source);return null}
+ geometry.内区=detail.stats
+ if(detail.problem===6)return discover(b,frame,body,site,next,null)
+ let selectors=detail.chain
+ if(!selectors&&detail.problem===3){
+  const basic=await body.evaluate(messageBody,null,timeout)
+  selectors=basic?[basic]:null
+ }
+ if(!selectors){state(20+detail.problem,source);return null}
+ state(15,source)
+ let panel=frame
+ for(const selector of selectors){
+  panel=panel.locator('css='+selector)
+  if(await panel.count()!==1)return null
+ }
+ if(!await panel.isVisible())return null
  issued.set(panel,next)
+ state(16,source)
  await getParent(panel)
+ geometry.路径=4
+ geometry.时间=detail.stats.slice(1,3)
+ state(0,source)
  return {panel,selector:next[0].css}
 }
 async function getParent(panel){
@@ -179,8 +225,20 @@ async function getParent(panel){
  }
  return links[0].host
 }
-async function findEmbedded(b,target){
+async function findEmbedded(b,target,survey=b.survey){
  if(!target||!b?.root)return null
- return discover(b.root(),target,null,[]).catch(()=>null)
+ return discover(b,b.root(),target,null,[],survey).catch(()=>null)
 }
-module.exports={findEmbedded,getParent}
+function problem(b){
+ const code=b.geometry?.内页?.[3],source=b.geometry?.内页?.[2]
+ if(!code)return ''
+ if(code===13&&source===3)return '聊天区来自另一个网站。请在助手中核对来源，确认后试读当前客户'
+ if(code===13)return '当前内页来源无法核对，未读取附件。请回到芝麻正式会话页'
+ if(code===22||code===27)return '右侧内页有登录或编辑区域，请先回到显示聊天记录的页面'
+ if(code===24)return '右侧内页还在加载或有弹窗遮挡，未读取附件'
+ if(code===25)return '右侧内页有两个相近的滚动区域，未读取附件'
+ if(code===11)return '未能确定唯一可见的聊天内页，请保持在“消息”页'
+ if(code===23)return '已进入聊天内页，但没有找到可滚动的消息列表'
+ return '聊天内页尚未加载完毕或发生变化，未读取附件'
+}
+module.exports={findEmbedded,getParent,problem}

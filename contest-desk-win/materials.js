@@ -347,7 +347,8 @@ function compactCards(root,{day,expected,focus,select}){
    if(target&&!visible(target))target=null
    const id=n.closest('[data-message-id],[data-msg-id],[data-msgid]')
    const mid=id&&(id.getAttribute('data-message-id')||id.getAttribute('data-msg-id')||id.getAttribute('data-msgid'))
-   const position=mid||Math.round((r.top+root.scrollTop-box.top)/4)
+   // On a document scroller the root and its cards move together.
+   const position=mid||Math.round((r.top-box.top+(root===doc.scrollingElement?0:root.scrollTop))/4)
    const key=['card',position,prefix||name,sizes[0]].join('|')
    const meta={key,name,prefix,kind,href:target?link(target):'',clickable:!!target}
    if(select){

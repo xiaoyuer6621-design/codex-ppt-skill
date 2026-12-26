@@ -145,9 +145,9 @@ async function discover(b,row,g){
   const panel=obj.chain&&await locate(b,obj.chain)
   if(panel)return {panel,selector:obj.chain[0]}
  }
- if(obj.chain&&obj.result.时间[0])return main()
+ if(obj.chain&&obj.result.时间[0]&&!obj.result.命中.every(k=>k===2))return main()
  if(obj.result.大框[0]){
-  const child=await embedded.findEmbedded(b,row).catch(()=>null)
+  const child=await embedded.findEmbedded(b,row,g).catch(()=>null)
   if(child){
    b.geometry.路径=4
    b.geometry.滚动区=await child.panel.evaluate(n=>{
@@ -156,6 +156,7 @@ async function discover(b,row,g){
    })
    return child
   }
+  if(obj.result.命中.every(k=>k===2))return null
  }
  return main()
 }
@@ -213,6 +214,10 @@ async function start(b,row,g){
  const found=await discover(b,row,g)
  if(!found?.panel)return false
  const panel=found.panel
+ if(b.geometry.路径===4&&!b.frameLog){
+  b.frameLog=true
+  b.log('已进入右侧聊天内页，开始检查内部滚动条')
+ }
  const info=await panel.evaluate(n=>({max:n.scrollHeight-n.clientHeight,top:n.scrollTop,h:n.clientHeight,reverse:getComputedStyle(n).flexDirection==='column-reverse'}),undefined,{timeout:1100})
  const log=m=>b.log((b.label?b.label+' · ':'')+m)
  log('已定位右侧'+(b.geometry.路径===4?'内嵌':'')+'消息区，正在上翻并等待加载')

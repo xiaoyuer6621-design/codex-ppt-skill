@@ -153,13 +153,27 @@ async function scanClock(chat,page,cache=new Map(),gate=async()=>{}){
   if(!coords.length)return result
   const origin=await chat.boundingBox({timeout:1200}),view=page.viewportSize()
   if(!origin||!view)return result
+  const inner=await ticket.evaluate(t=>t.root.ownerDocument.defaultView!==t.root.ownerDocument.defaultView.top)
   const parsed=[]
   for(const [index,r] of coords.entries()){
    await gate()
    const x=Math.max(0,Math.floor(origin.x+r.x)-1),y=Math.max(0,Math.floor(origin.y+r.y)-1)
    const width=Math.min(view.width,Math.ceil(origin.x+r.x+r.w)+1)-x,height=Math.min(view.height,Math.ceil(origin.y+r.y+r.h)+1)-y
-   if(width<40||height<6||width>590||height>46)continue
-   const raw=await page.screenshot({clip:{x,y,width,height},scale:'css',timeout:2300})
+   let raw
+   if(inner){
+    // A frame can be zoomed. Capture only the visible clock header node
+    // identified above. Reject a capture if the list has shifted.
+    const handle=await ticket.evaluateHandle((t,i)=>t.valid()?t.slots[i].node:null,index)
+    try{
+     const node=handle.asElement()
+     if(!node)continue
+     raw=await node.screenshot({scale:'css',timeout:1700}).catch(()=>null)
+     if(!raw||!await ticket.evaluate(t=>t.valid()))continue
+    }finally{await handle.dispose().catch(()=>{})}
+   }else{
+    if(width<40||height<6||width>590||height>46)continue
+    raw=await page.screenshot({clip:{x,y,width,height},scale:'css',timeout:2300})
+   }
    const strip=await redStrip(raw)
    if(!strip)continue
    result.red++

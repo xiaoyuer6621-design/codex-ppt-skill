@@ -77,7 +77,9 @@ function draw(v){
  $('info').textContent=r.trial?(r.active?v.logs.at(-1)||'正在试读':'') :r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，材料待核实 '+(r.pendingFiles||0)+' 位，未完成 '+r.failed+' 条'):(v.open?'在芝麻点开一个客户，再点“收集当前客户”。':'首次使用请先点“打开芝麻”。')
  if(!r.active&&v.holdBatch&&v.pending.length)$('info').textContent+='　·　另有 '+v.pending.length+' 天批量任务暂缓，点“收集全部客户”可开始批量处理。'
  $('retry').hidden=r.active||r.quick||r.trial||r.selected||!(r.failed||v.pending.length)
- $('fix').hidden=r.active||!r.failed
+ $('frameBox').hidden=!v.frameOffer||r.active
+ $('frameSite').textContent=v.frameOffer?.host||''
+ $('fix').hidden=r.active||!r.failed||!!v.frameOffer
  const geometry=r.geometry&&(r.failed||r.unconfirmed||r.pendingFiles)?r.geometry:''
  $('geometryBox').hidden=!geometry
  if($('geometryValue').value!==geometry){
@@ -110,6 +112,13 @@ async function go(b){
     $('correction').textContent='已记住'+pickNames[b.dataset.pick]+'，可重新开始收集。';return
   }
   switch(b.id){
+   case 'trustPane':{
+    const offer=state.frameOffer
+    if(!offer||$('frameBox').hidden)break
+    message(await api('confirmFrame',{nonce:offer.nonce}))
+    break
+   }
+   case 'forgetFrames':message(await api('forgetFrames'));break
    case 'copyGeometry':{
     if($('geometryBox').hidden||!state.run?.geometry)break
     const text=state.run.geometry
