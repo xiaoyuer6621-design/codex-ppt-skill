@@ -118,12 +118,20 @@ const scheduledKey=d=>'done2|'+cfg.cloud+'|'+hash(cfg.feishuUrl.split('?')[0]+'|
 function verifiedFiles(answer,rec){
  return answer.records.filter(r=>r.比赛名称&&Array.isArray(r.fileIndexes)&&r.fileIndexes.length&&r.fileIndexes.every(i=>Number.isInteger(i)&&rec.files[i]?.buffer?.length&&/\.(docx?|xlsx|pptx|pdf|txt|jpeg|jpg|webp|png)$/i.test(rec.files[i].name)&&Array.isArray(r.fileEvidence)&&r.fileEvidence.some(v=>v.fileIndex===i&&v.title&&v.requirement)))
 }
+function showRequirements(verified){
+ const fields=['比赛名称','比赛年份','省份','城市','区县','参赛对象','比赛主题','需要制作的内容','必做及选做关系','客户实际委托内容','字数、页数及时长要求','文件格式及排版要求','报名截止时间','作品提交截止时间','比赛时间','客户交稿时间','评分标准']
+ return verified.slice(0,12).map(r=>fields.map(k=>{
+  if(!r[k]||/^(未注明|待核实|不详|未明确|未知)$/.test(r[k]))return ['必做及选做关系','作品提交截止时间'].includes(k)?k+'　待核实':''
+  return k+'　'+clean(String(r[k]).replace(/\s*\n+\s*/g,'　'))
+ }).filter(Boolean).join('\n'))
+}
 async function execute(date,kind,manual=true){
- const trial=kind==='preview',quick=kind==='switchCheck',dry=quick||kind==='scan'||kind==='preview',small=dry||kind==='single'
+ const selected=kind==='selected'
+ const trial=kind==='preview',quick=kind==='switchCheck',dry=quick||kind==='scan'||kind==='preview',small=dry||selected||kind==='single'
  run={active:true,paused:false,stop:false,date,startedDay:today(),phase:quick?'试翻中':dry?'试读中':'正在查看会话',...emptyStats()}
  preview=null
  const c=config(),f=c.cloud?new Feishu(c,log):new LocalBook(c,db)
- run.quick=quick;run.trial=trial
+ run.quick=quick;run.trial=trial;run.selected=selected
  run.destination=trial?'试读':c.cloud?'飞书':'本机'
  if(c.cloud&&!dry){
   const upload=f.upload.bind(f)
@@ -148,11 +156,13 @@ async function execute(date,kind,manual=true){
    b.showWindow=manual
    if(manual&&b.p&&!b.p.isClosed())await b.p.bringToFront().catch(()=>{})
    b.onStaff=(name,n)=>{run.employee=name;run.staff=n}
-   for await(let rec of (trial?b.trial():b.scan(date,quick?3:small?1:0,quick))){
+   if(selected||trial)run.tried=1
+   if(selected)log('只处理当前打开的客户，不切换员工和客户')
+   for await(let rec of (trial||selected?b.trial():b.scan(date,quick?3:small?1:0,quick))){
     await gate()
     if(rec.staffGap){run.gaps++;run.failed++;issue(rec.reason);continue}
-    const customerLabel=(run.employee||'当前员工')+' · 第 '+rec.position+' 位客户'
-    run.tried++
+    const customerLabel=(run.employee||'当前员工')+(selected?' · 当前客户':' · 第 '+rec.position+' 位客户')
+    if(!selected&&!trial)run.tried++
     if(rec.unconfirmed){
      run.unconfirmed++;run.failed++;issue(rec.reason);note(customerLabel,rec.reason.replace(customerLabel,'').replace(/^[ ·，]+/,''))
      run.phase=quick?'试翻中':'继续查看下一位'
@@ -162,7 +172,7 @@ async function execute(date,kind,manual=true){
     if(quick){run.seen++;run.finished++;note(customerLabel,readTime||'请核对详细记录');continue}
     if(rec.files.some(f=>/\.zip$/i.test(f.name)))rec=await expand(rec,log)
     const customer=protectID(rec.id),ref=protectID(customer+'|'+date+'|'+hash(rec.text)+'|'+rec.files.map(x=>hash(x.buffer)).join(','))
-    const doneKey='verified224|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
+    const doneKey='verified227|'+hash([ref,c.aiConsent,c.model,c.sendImages,c.cloud,c.folderToken,c.archiveDir].join('|'))
     if(unique.has(ref))continue
     unique.add(ref);run.seen++
     run.materials+=rec.files.length
@@ -185,7 +195,7 @@ async function execute(date,kind,manual=true){
        if(warnings.length||rec.files.length)run.pendingFiles++
        else run.noFile++
       }
-      const records=verified.slice(0,8).map(row=>['比赛名称','需要制作的内容','必做及选做关系','客户实际委托内容','作品提交截止时间'].map(k=>row[k]&&!/^(未注明|待核实|不详)$/.test(row[k])?k+'　'+clean(row[k]):'').filter(Boolean).join('\n'))
+      const records=showRequirements(verified)
       preview={summary:(readTime?readTime+'。':'')+hint+'取得 '+run.materials+' 份材料，核实比赛文件 '+run.accepted+' 份。本次未上传。',warnings,records}
       log(preview.summary);run.finished++;continue
     }
@@ -193,6 +203,7 @@ async function execute(date,kind,manual=true){
       preview={summary:'首位客户已读取，发现 '+rec.files.length+' 个文件或图片。没有上传。',warnings:rec.warnings,records:[]}
       run.finished++;continue
     }
+    if(selected)preview={summary:readTime+'。'+hint+'取得 '+rec.files.length+' 份材料。',warnings:rec.warnings.slice(0,5).map(clean),records:[]}
     if(!rec.files.length){
       const problems=rec.warnings.filter(x=>!/未找到客户ID/.test(x))
       if(problems.length){run.pendingFiles++;summary(problems.join('、'));issue(customerLabel+'，'+problems.join('、')+'。未上传');run.failed++}
@@ -203,7 +214,7 @@ async function execute(date,kind,manual=true){
     try{
      run.phase='核对比赛文件'
      log(customerLabel+'，正在核对 '+rec.files.length+' 个文件或图片')
-     const cacheKey='ai|v224|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
+     const cacheKey='ai|v227|'+hash([ref,c.aiUrl,c.model,c.sendImages,c.aiConsent].join('|'))
      let answer=engine.get(cacheKey,null)
      if(!answer){
       answer=await retry(()=>ai.analyze(rec),'分析材料')
@@ -216,11 +227,16 @@ async function execute(date,kind,manual=true){
       if(answer.records.length&&!pending(answer.warnings))engine.put(cacheKey,answer)
      }
      const verified=verifiedFiles(answer,rec)
+     if(selected)preview.warnings=answer.warnings.filter(x=>!/未找到客户ID/.test(x)).slice(0,5).map(clean)
      if(verified.length){
       enrich(verified,rec)
       if(verified.some(r=>r.客户实际委托内容&&!/^(未注明|待核实|不详)$/.test(r.客户实际委托内容)))log(customerLabel+' · 已结合上下文核实客户委托')
       const accepted=new Set(verified.flatMap(r=>r.fileIndexes)).size
       run.accepted+=accepted
+      if(selected){
+       preview.records=showRequirements(verified)
+       preview.summary+='已核实 '+accepted+' 份比赛材料。'
+      }
       log(customerLabel+'确认比赛文件 '+accepted+' 份，正在查询已有记录')
       const outcomes=[]
       if(!initialized){await engine.init();initialized=true}
@@ -254,7 +270,7 @@ async function execute(date,kind,manual=true){
    }
    if(!run.seen&&!run.failed&&small)fail('没有读到客户，请检查日期和登录状态')
    await gate()
-   ok=run.failed===0;outcome=quick?(ok?'试翻结束':'部分聊天未核实'):ok?(small?'试读结束':'已完成'):'部分未完成'
+   ok=run.failed===0;outcome=quick?(ok?'试翻结束':'部分聊天未核实'):ok?(selected?(run.pendingFiles?'有材料待核实':'当前客户已处理'):small?'试读结束':'已完成'):'部分未完成'
    if(quick)log('试翻已核对 '+run.seen+' 位，未确认 '+run.unconfirmed+' 位，未下载或上传附件')
    if(!dry)log('本次已取得材料 '+run.materials+' 份，核实 '+run.accepted+' 份'+(c.cloud?'，飞书实际接收 '+run.uploaded+' 份':'，仅存本机'))
    if(!ok&&run.unconfirmed&&run.failed===run.unconfirmed){
@@ -266,7 +282,7 @@ async function execute(date,kind,manual=true){
  finally{
    await require('./red-clock.js').stopClock()
    await terminate()
-   if(!quick&&!trial||run.stop)await close()
+   if(!quick&&!trial&&!selected||run.stop)await close()
    else if(browser){browser.live=true;browser.afterTrial=true}
    run.phase=outcome;run.active=false;run.paused=false
    if(!dry)saveReport(outcome)
@@ -313,7 +329,7 @@ async function command(p){
  if(op==='status')return status()
  if(op==='settings')return {cfg:mask(cfg),headers:headers[MAIN]}
  if(op==='pause'||op==='resume'||op==='stop'){
-   if(op==='stop'){run.stop=true;if(!run.trial&&!run.quick)db.set('queue',[]);if(browser&&run.active)await close()}
+   if(op==='stop'){run.stop=true;if(!run.trial&&!run.quick&&!run.selected)db.set('queue',[]);if(browser&&run.active)await close()}
    run.paused=op==='pause';return '指令已接收'
  }
  if(lock||run.active||current)fail('已有任务运行，请等待完成或先停止')
@@ -368,12 +384,13 @@ async function command(p){
     case 'probe':return await new Feishu(config(),log).probe()
     case 'init':await new Feishu(config(),log).init(headers);return '四张工作表及首行字段已准备好，原有其他工作表保留'
     case 'model':return await new Analyzer(config(),log).probe()
-    case 'switchCheck':case 'scan':case 'preview':case 'single':
-      if(op==='preview'&&!browser?.ctx)fail('请先打开芝麻并点开一位客户')
+    case 'switchCheck':case 'scan':case 'preview':case 'selected':case 'single':
+      if((op==='preview'||op==='selected')&&!browser?.ctx)fail('请先打开芝麻并点开一位客户')
+      if(op==='selected'&&(!isDate(p.from)||p.from>today()))fail('请先选择当前客户的聊天日期')
       if(browser?.ctx)await identify()
       if(!cfg.url)fail('请先打开芝麻并登录')
       current=execute(isDate(p.from)&&p.from<=today()?p.from:today(),op).finally(()=>current=null)
-      return op==='preview'?'正在试读当前客户，期间请勿操作芝麻。这次不会上传':op==='switchCheck'?'正在试翻前 3 位，不下载、不上传':'已开始单客任务'
+      return op==='selected'?'正在收集并分析当前客户。请等待结束后再切换客户':op==='preview'?'正在试读当前客户，期间请勿操作芝麻。这次不会上传':op==='switchCheck'?'正在试翻前 3 位，不下载、不上传':'已开始单客任务'
     case 'refresh':{
        const eng=new Engine(config(),db,new Feishu(config(),log),log)
        await eng.init();await eng.refresh();return '已重新计算截止日期及咨询排名'
@@ -442,6 +459,8 @@ server.listen(0,'127.0.0.1',async()=>{
    await p.waitForFunction(()=>document.getElementById('time')?.value==='01:00',undefined,{timeout:12000})
    assert.equal(await p.locator('#from').inputValue(),today())
    assert.match(await p.locator('#switchCheck').innerText(),/试翻/)
+   assert.match(await p.locator('#selected').innerText(),/当前客户/)
+   assert.ok((await api({op:'selected',from:today()})).error)
    await p.locator('[data-date=today]').click()
    const tod=today()
    assert.equal(await p.locator('#from').inputValue(),tod)

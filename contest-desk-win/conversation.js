@@ -1,5 +1,6 @@
 'use strict'
 // Use only the visible conversation page. Never infer ownership from a changed highlight alone.
+const {messageViewport,parentPane}=require('./viewport.js')
 const {rightSide,describeRow}=require('./panel.js')
 const {inspectDay}=require('./day.js')
 const pause=ms=>new Promise(done=>setTimeout(done,ms))
@@ -59,7 +60,7 @@ function remember(el){
 }
 function observe(el,row){
  const refuse=reason=>({problem:reason})
- if(!el.isConnected||el.matches('body,html'))return refuse('聊天区域已重建，正在重新定位')
+ if(!el.isConnected||el.matches('body,html')&&!row.embedded)return refuse('聊天区域已重建，正在重新定位')
  const shown=n=>n?.isConnected&&n.getClientRects().length&&!n.closest('[hidden]')&&
   (!n.checkVisibility||n.checkVisibility({checkOpacity:true,checkVisibilityCSS:true,opacityProperty:true,visibilityProperty:true}))
  if(!shown(el))return refuse('已定位的会话不在显示层')
@@ -70,6 +71,12 @@ function observe(el,row){
  const height=d.defaultView?.innerHeight||d.documentElement.clientHeight||d.body.clientHeight
  let uncertain=false
  if(row.checkFront){
+  if(row.requirePane&&!row.embedded){
+   const room=width-Math.min(row.right,row.left+width*.27)
+   const actual=Math.min(box.right,width)-Math.max(box.left,0)
+   if(actual<room*.43&&(el.querySelectorAll('iframe').length>1||!/(?:\d{2,4}[-./年]\d{1,2}[-./月]\d{1,2}日?|今天|昨天)\s*\d{1,2}:\d{2}/.test(el.innerText||'')))return refuse('排除了无消息时间的窄侧栏，未读取附件')
+   if(el.querySelectorAll('iframe').length>2&&!/\d{1,2}:\d{2}/.test(el.innerText||''))return refuse('找到了多个内嵌区域，正在重新核对消息列表')
+  }
   if(box.right<=row.left+60||box.left<row.left-20)return refuse('定位到了客户栏，需重新指定右边聊天区')
   const left=Math.max(0,box.left),top=Math.max(0,box.top)
   const w=Math.min(box.right,width)-left,h=Math.min(box.bottom,height)-top
@@ -179,6 +186,10 @@ async function currentChat(b,target){
  const key=b.s.chat
  let fresh=''
  if(b.c.simple){
+  if(b.scope?.date){
+   const actual=await messageViewport(b,target).catch(()=>null)
+   if(actual)return actual.panel
+  }
   if(b.scope?.date)fresh=await target.evaluate(rightSide,{key,preferTimed:true,timePin:false}).catch(()=>'')
   if(!fresh)fresh=await target.evaluate(rightSide,{key,pin:!!b.s.pin_chat}).catch(()=>{b.panelIssue='定位右侧消息区时页面已刷新';return ''})
  }
@@ -217,7 +228,19 @@ async function snapshot(chat,target,old,b){
   const row=await target.evaluate(describeRow,b.s.rows)
   if(!row){b.panelIssue='客户行已刷新';return null}
   row.checkFront=!!b.c.simple
-  const data=await chat.evaluate(observe,row,ttl)
+  row.requirePane=!!b.scope?.date
+  const parent=await parentPane(chat)
+  let identity
+  if(parent){
+   identity=await parent.evaluate(observe,row,ttl)
+   if(!identity?.identified||identity.conflict||identity.problem){b.panelIssue=identity?.problem||'嵌入聊天的标题与当前客户不一致';return null}
+  }
+  const data=await chat.evaluate(observe,parent?{...row,left:-60,right:0,embedded:true}:row,ttl)
+  if(parent&&data&&!data.problem){
+   data.identified=identity.identified&&!data.conflict
+   data.hasTitle=true
+   data.uncertain||=identity.uncertain
+  }
   if(!data||data.problem){b.panelIssue=data?.problem||'聊天容器尚未就绪';return null}
   if(old)data.replaced=await old.evaluate(a=>!a.el.isConnected||
     !!(a.first&&!a.first.isConnected&&a.last&&!a.last.isConnected)||!!(a.child&&!a.child.isConnected)).catch(()=>false)

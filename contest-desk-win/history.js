@@ -296,10 +296,17 @@ async function walkScreens(b,initial,refresh,capture,lease){
   }else log('右栏暂未移动，正在复核可滚动区域')
   return next
  }
- log(scope?'只查看 '+scope.date+' 的聊天，正在定位最新消息':'正在向上翻到最早的聊天记录')
+ log(scope?'只查看 '+scope.date+' 的聊天，正在核对右边的消息列表':'正在向上翻到最早的聊天记录')
  let state=await stable(),clicks=0,lastPage='',lastAt=Date.now(),nudged=false
  if(scope){
-  if(!state.atBottom){
+  const startHere=b.keepCurrent&&state.day.visibleCount>0
+  if(b.showWindow){
+   await chat.evaluate(n=>n.animate?.([{outline:'3px solid #1974ff',outlineOffset:'-4px'},{outline:'3px solid #1974ff',outlineOffset:'-4px'},{outline:'3px solid transparent',outlineOffset:'-4px'}],{duration:3500})&&true,undefined,{timeout:900}).catch(()=>{})
+  }
+  const bounds=await chat.boundingBox?.({timeout:850}).catch(()=>null)
+  if(bounds)log('已找到右侧消息区 '+Math.round(bounds.width)+'×'+Math.round(bounds.height)+'，可滚动 '+Math.round(state.max)+' 像素')
+  if(startHere)log('从当前画面向上翻，再向下核对至当日末尾')
+  if(!state.atBottom&&!startHere){
    await move('bottom')
    state=await stable()
    for(let attempt=0;attempt<3&&!state.atBottom;attempt++){
@@ -309,7 +316,7 @@ async function walkScreens(b,initial,refresh,capture,lease){
   }
   log(dates()+'，窗口高 '+Math.round(state.height)+' 像素，可滚动 '+Math.round(state.max)+' 像素')
   if(state.max<2)log('当前聊天不足一屏，正在核查是否还有更早消息')
-  else log('已到右侧聊天底部，准备逐段上翻'+when(state.day))
+  else if(!startHere)log('已到右侧聊天底部，准备逐段上翻'+when(state.day))
   // The title can change before the most recent messages are painted.
   if(!state.day.count&&(!state.day.latest||state.day.latest<scope.date)){
    log('暂未看到指定日期，等待该客户的聊天加载')

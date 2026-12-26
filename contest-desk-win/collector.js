@@ -65,6 +65,10 @@ module.exports=class Collector{
    const q=await first.evaluate(require('./panel.js').rightSide,{key:selectors.chat||'',pin:!!selectors.pin_chat},{timeout:1800}).catch(()=>null)
    if(q&&(!selectors.pin_chat||!selectors.chat||!await this.loc('chat').first().isVisible().catch(()=>false)))selectors.chat=q
   }
+  if(selectors.rows&&this.c.simple){
+   const wide=await require('./viewport.js').messageViewport(this,this.loc('rows').first()).catch(()=>null)
+   if(wide){selectors.chat=wide.selector;delete selectors.pin_chat}
+  }
   const missing=[]
   const labels={staff:'左边员工',customers:'中间客户标签',rows:'中间客户',chat:'右边聊天记录'}
   for(const k of Object.keys(labels)){
@@ -175,7 +179,8 @@ module.exports=class Collector{
   this.onStaff?.(name||'当前选中员工',1)
   this.label=(name?name+' · ':'')+'当前客户'
   this.log(this.label+' · 正在核对聊天标题与选中行')
-  yield await readCurrent(this)
+  this.keepCurrent=true
+  try{yield await readCurrent(this)}finally{this.keepCurrent=false}
  }
  async *scan(date,limit=0,preview=false){
   const c=this.c

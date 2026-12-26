@@ -62,17 +62,19 @@ function draw(v){
  $('customerStatus').textContent=(r.progress||[]).join('\n')
  for(const el of document.querySelectorAll('[data-date],#from,#to'))el.disabled=r.active
  $('tryCurrent').disabled=$('switchCheck').disabled=r.active
- $('tryResult').hidden=!r.trial
- $('tryResult').textContent=!r.trial?'':r.active?'试读当前客户在 '+r.date+' 的聊天，等待消息和附件加载。请勿操作芝麻，本次不上传。':v.preview?[v.preview.summary,...v.preview.records,...v.preview.warnings.slice(0,5),v.preview.records.length?'正式上传请选日期，点蓝色开始按钮。':''].filter(Boolean).join('\n'):'本次试读还没读到所选日期的消息或附件，请看下方原因。'
+ $('tryResult').hidden=!r.trial&&!(r.selected&&v.preview)
+ $('selected').hidden=r.active
+ $('selected').textContent=v.cloud?'收集当前客户并上传':'收集当前客户到本机'
+ $('tryResult').textContent=r.selected&&v.preview?[v.preview.summary,...v.preview.records,...v.preview.warnings].filter(Boolean).join('\n\n'):!r.trial?'':r.active?'试读当前客户在 '+r.date+' 的聊天，等待消息和附件加载。请勿操作芝麻，本次不上传。':v.preview?[v.preview.summary,...v.preview.records,...v.preview.warnings.slice(0,5),v.preview.records.length?'要保存本次材料，请保持该客户打开，点“收集当前客户”。':''].filter(Boolean).join('\n'):'本次试读还没读到所选日期的消息或附件，请看下方原因。'
 
  $('switchReport').hidden=!r.quick
- $('switchReport').textContent=r.quick?(r.active?(r.employee?r.employee+' · ':'')+'正在上翻并核对 '+r.date+' 的消息，不下载附件…':(r.employee?r.employee+' · ':'')+r.date+' 试翻已确认 '+r.seen+' 位，未确认 '+r.unconfirmed+' 位。没有下载或上传文件。'+(r.failed?'请看下方跳过原因。':r.seen?'点蓝色按钮正式收集。':'没有可核对的客户。')):''
+ $('switchReport').textContent=r.quick?(r.active?(r.employee?r.employee+' · ':'')+'正在上翻并核对 '+r.date+' 的消息，不下载附件…':(r.employee?r.employee+' · ':'')+r.date+' 试翻已确认 '+r.seen+' 位，未确认 '+r.unconfirmed+' 位。没有下载或上传文件。'+(r.failed?'请看下方跳过原因。':r.seen?'点“收集全部客户”开始批量任务。':'没有可核对的客户。')):''
  $('start').hidden=$('open').disabled=r.active
  $('pause').hidden=$('stop').hidden=!r.active
  $('pause').textContent=r.paused?'继续':'暂停'
  $('open').textContent=v.open&&!r.active?'回到芝麻':'打开芝麻'
- $('start').textContent=v.cloud?'开始收集并上传':'开始收集到本机'
- $('info').textContent=r.trial?(r.active?v.logs.at(-1)||'正在试读':'') :r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，材料待核实 '+(r.pendingFiles||0)+' 位，未完成 '+r.failed+' 条'):(v.open?'登录后点开一个客户，再点“开始收集”。':'首次使用请先点“打开芝麻”。')
+ $('start').textContent=v.cloud?'收集全部客户并上传':'收集全部客户到本机'
+ $('info').textContent=r.trial?(r.active?v.logs.at(-1)||'正在试读':'') :r.active?(r.date+'　'+(v.logs.at(-1)||'')):r.date?(r.date+'　补充 '+r.updated+' 场，待核实 '+r.review+' 场，材料待核实 '+(r.pendingFiles||0)+' 位，未完成 '+r.failed+' 条'):(v.open?'在芝麻点开一个客户，再点“收集当前客户”。':'首次使用请先点“打开芝麻”。')
  $('retry').hidden=r.active||r.quick||r.trial||!(r.failed||v.pending.length)
  $('fix').hidden=r.active||!r.failed
  $('logs').textContent=v.logs.slice().reverse().join('\n')
@@ -102,6 +104,13 @@ async function go(b){
   }
   switch(b.id){
    case 'open':$('error').hidden=true;message('正在打开芝麻，请稍候…');message(await api('open'));break
+   case 'selected':{
+    if(!state.open)throw Error('先点“打开芝麻”，在中间选中要收集的客户')
+    const from=$('from').value
+    if(!from||from>state.today||from!==$('to').value)throw Error('收集当前客户时请选择一个聊天日期')
+    $('error').hidden=true
+    message(await api('selected',{from}));break
+   }
    case 'tryCurrent':{
     if(!state.open)throw Error('请先点“打开芝麻”，在中间点开一位有比赛文件的客户')
     $('error').hidden=true

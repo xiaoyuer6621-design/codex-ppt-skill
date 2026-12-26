@@ -112,7 +112,7 @@ async function extract(name,buf,pictures,strict=false) {
     putCanvas(cv,label);
   }
   async function pdf(raw){
-    const pdfjs=await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const pdfjs=await import(require('node:url').pathToFileURL(require.resolve('pdfjs-dist/legacy/build/pdf.mjs')).href);
     const root=path.dirname(require.resolve('pdfjs-dist/package.json'));
     const task=pdfjs.getDocument({data:new Uint8Array(raw),isEvalSupported:false,enableXfa:false,disableFontFace:true,
       maxImageSize:18e6, cMapUrl:path.join(root,'cmaps').replaceAll('\\','/')+'/',cMapPacked:true,
@@ -124,7 +124,10 @@ async function extract(name,buf,pictures,strict=false) {
         const page=await doc.getPage(i);
         const txt=(await page.getTextContent()).items.map(v=>(v.str||'')+(v.hasEOL?'\n':'')).join('');
         if(txt.trim()) write('第'+i+'页\n'+txt);
-        if(txt.replace(/\s/g,'').length<30){
+        // A scanner watermark, broken text layer or page number can be long
+        // enough to mask a scanned Chinese page. Keep the original text too.
+        const textLayer=txt.replace(/[\s\uFFFD\uE000-\uF8FF]/g,'');
+        if(textLayer.length<30||pictures&&!/[\u3400-\u9fff]/.test(textLayer)&&textLayer.length<240){
           if(!pictures) say('扫描页识别未开启');
           else if(images.length>=6) say('图片超限');
           else {
